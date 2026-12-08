@@ -1,0 +1,102 @@
+# ViperRecomp
+
+A static recompilation of **Viper Racing** (MGI / Sierra, 1998) for Linux. The game's 32-bit x86 code is translated to C ahead
+of time and compiled natively. The Windows and DirectX APIs it uses (Win32, DirectDraw, Direct3D, DirectSound, DirectInput)
+are reimplemented on top of SDL3, with a software Direct3D rasterizer.
+
+**The original game files are not included.** You need your own copy of Viper Racing.
+
+## Requirements
+
+- Linux x86-64
+- gcc, make
+- SDL3 development headers (Fedora: `sudo dnf install SDL3-devel`; Debian/Ubuntu: `sudo apt install libsdl3-dev`)
+- Python 3 with `venv` (used for the build tools only, not at runtime)
+
+## Build
+
+1. Clone the repository and put your copy of the game next to the code, in a folder named exactly `Viper Racing`:
+
+   ```
+   git clone https://github.com/kiiro94/ViperRecomp.git
+   cd ViperRecomp
+   cp -r "/path/to/your/Viper Racing" .        # or: ln -s "/path/to/your/Viper Racing" "Viper Racing"
+   ```
+
+   The executable that is recompiled is `Viper Racing/Data/race.bin`.
+
+2. Create the Python environment for the tools:
+
+   ```
+   python3 -m venv .venv
+   .venv/bin/pip install capstone pefile
+   ```
+
+3. Disassemble the game (about 6 seconds; writes `analysis/race.db`):
+
+   ```
+   .venv/bin/python -I tools/disasm.py "Viper Racing/Data/race.bin" analysis/race.db
+   ```
+
+4. Translate it to C (writes `build/gen_*.c`):
+
+   ```
+   make gen
+   ```
+
+5. Compile (about 10 seconds on 16 cores):
+
+   ```
+   make -j$(nproc) OPT=-O1
+   ```
+
+   `OPT` sets the optimisation level of the generated game code (the runtime is always built with `-O2`). The Makefile does
+   not track flag changes: after changing `OPT`, run `rm -f build/*.o` first.
+
+## Run
+
+```
+build/viper "Viper Racing"
+```
+
+The game opens in a resizable window at 2x size, with sound.
+
+- Menus use the mouse. Default driving keys are the arrow keys; Space resets the car.
+- Gamepads: plug one in before starting, then use Options > Controls > joystick preset. Tick *Force Feedback* for rumble.
+- Settings, saves and replays are written into `Viper Racing/Config`, as in the original game.
+
+### Options (environment variables)
+
+| Variable | Effect |
+|---|---|
+| `VIPER_SCALE=k` | initial window scale (default 2) |
+| `VIPER_NOSOUND=1` | no audio |
+| `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
+| `VIPER_THREADS=n` | rasterizer worker threads (default: cores - 1) |
+| `VIPER_PROF=1` | print the frame rate every 100 frames |
+| `VIPER_FFLOG=1` | print force-feedback forces and rumble levels |
+
+Options for automated runs (scripted input, screenshots, a virtual gamepad, headless mode) are described in `NOTES.md`.
+
+## Debugging
+
+- `make dbg` builds `build/viper_dbg`, which dumps the last executed guest instructions when it hits a fatal error.
+- `build/viper "Viper Racing" -t` traces every Windows API and COM call.
+- The game's own logs are `Viper Racing/log.log` and `Viper Racing/except.log`.
+
+## Testing
+
+- Differential test of the translated code against the original instructions, run in the Unicorn emulator
+  (needs `.venv/bin/pip install unicorn`; see `tests/difftest.py`).
+- `tools/wine_compare.sh` runs the original game under Wine inside an invisible gamescope display and compares screenshots
+  with the recompiled build. Needs Wine, gamescope, ImageMagick and libXtst.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `tools/disasm.py` | disassembler: functions, jump tables, cross-references, into a SQLite database |
+| `tools/lift.py` | x86 to C translator |
+| `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, rasterizer, audio, input, SDL front end |
+| `tests/` | differential tests |
+| `NOTES.md` | detailed design notes and findings, in the order they were made |

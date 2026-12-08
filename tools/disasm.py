@@ -11,7 +11,7 @@ Tables:
   jtables(jmp_addr, table, count)
   meta(k, v)
 """
-import sys, sqlite3, struct, collections
+import os, sys, sqlite3, struct, collections
 import pefile, capstone
 from capstone import x86_const as X
 
@@ -366,6 +366,7 @@ def main(path, out):
     import os
     if os.path.exists(out):
         os.remove(out)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     db = sqlite3.connect(out)
     c = db.cursor()
     c.executescript('''
