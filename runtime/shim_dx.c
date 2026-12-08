@@ -201,7 +201,9 @@ COM(IDirectDrawSurface, BltFast) { raster_flush();              /* (x, y, srcSur
     return 0;
 }
 COM(IDirectDrawSurface, GetDDInterface) { return DDERR_UNSUPPORTED; }
+#ifndef _WIN32
 void __attribute__((weak)) present_hook(struct surf *front) { (void)front; }
+#endif
 
 /* DirectInput: see input.c */
 /* DirectSound: see audio.c */

@@ -8,6 +8,7 @@
 /build/
 /analysis/
 /shots/
+/dist/
 *.o
 *.ppm
 *.raw

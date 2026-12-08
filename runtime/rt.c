@@ -1,7 +1,7 @@
 /* Host runtime: guest memory, PE loader, dispatch. Test driver in main() when RT_MAIN defined. */
 #define _GNU_SOURCE
 #include "rt.h"
-#include <sys/mman.h>
+#include "plat.h"
 #include <stdarg.h>
 
 u8 *G;
@@ -18,9 +18,9 @@ extern const unsigned gen_tab_n;
 
 #include <setjmp.h>
 void rt_dump_trace(int n);
-static jmp_buf rt_jb; static int rt_jb_set, rt_jb_saved; const char *rt_err; u32 rt_err_addr;
+static void *rt_jb[5]; static int rt_jb_code; static int rt_jb_set, rt_jb_saved;   /* __builtin_setjmp: no SEH unwinding on Windows */ const char *rt_err; u32 rt_err_addr;
 void fatal_unimpl(u32 addr, const char *what) {
-    if (rt_jb_set) { rt_err = what; rt_err_addr = addr; longjmp(rt_jb, 70); }
+    if (rt_jb_set) { rt_err = what; rt_err_addr = addr; rt_jb_code = 70; __builtin_longjmp(rt_jb, 1); }
     fprintf(stderr, "UNIMPL at 0x%x: %s\n", addr, what);
     rt_dump_trace(40);
     exit(70);
@@ -29,7 +29,10 @@ int rt_set_jb_enabled(int on) { int o = rt_jb_set; if (on) rt_jb_set = rt_jb_sav
 /* run a guest function; 0 = returned normally, else error code (70 unimpl, 71 bad dispatch) */
 int rt_call(u32 fn);
 
+void import_dispatch(unsigned idx);
+#ifndef _WIN32   /* PE/COFF weak symbols are unreliable; the Windows build always links shim.c */
 __attribute__((weak)) void import_dispatch(unsigned idx) { fprintf(stderr, "import %u called but no shim layer linked\n", idx); exit(72); }
+#endif
 
 void dispatch(u32 t) {
     unsigned lo = 0, hi = gen_tab_n;
@@ -39,17 +42,16 @@ void dispatch(u32 t) {
     }
     if (lo < gen_tab_n && gen_tab[lo].a == t) { gen_tab[lo].f(); return; }
     if (t >= 0xF0000000u && t < 0xF0004000u) { import_dispatch((t - 0xF0000000u) / 4); return; }
-    if (rt_jb_set) { rt_err = "dispatch to unknown address"; rt_err_addr = t; longjmp(rt_jb, 71); }
+    if (rt_jb_set) { rt_err = "dispatch to unknown address"; rt_err_addr = t; rt_jb_code = 71; __builtin_longjmp(rt_jb, 1); }
     fprintf(stderr, "dispatch to unknown guest address 0x%x\n", t);
     rt_dump_trace(40);
     exit(71);
 }
 int rt_call(u32 fn) {
-    rt_jb_set = 1;
-    int r = setjmp(rt_jb);
-    if (!r) dispatch(fn);
+    rt_jb_set = 1; rt_jb_code = 0;
+    if (!__builtin_setjmp(rt_jb)) dispatch(fn);
     rt_jb_set = 0;
-    return r;
+    return rt_jb_code;
 }
 
 int load_pe(const char *path) {
@@ -102,8 +104,7 @@ void rt_dump_trace(int n) { (void)n; }
 #endif
 
 void rt_init(const char *pe) {
-    G = mmap(NULL, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (G == MAP_FAILED) { perror("mmap"); exit(1); }
+    G = plat_reserve_guest();
     if (load_pe(pe)) { fprintf(stderr, "cannot load %s\n", pe); exit(1); }
     esp = 0x30000000u; fcw = 0x37f; fsw = 0; ftop = 0;
 }

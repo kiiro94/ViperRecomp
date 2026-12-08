@@ -53,6 +53,25 @@ are reimplemented on top of SDL3, with a software Direct3D rasterizer.
    `OPT` sets the optimisation level of the generated game code (the runtime is always built with `-O2`). The Makefile does
    not track flag changes: after changing `OPT`, run `rm -f build/*.o` first.
 
+## Windows build
+
+The Windows version is cross-compiled from Linux with MinGW-w64. After steps 1-4 above:
+
+```
+sudo dnf install mingw64-gcc mingw64-SDL3        # Fedora; other distros: a MinGW-w64 gcc and an SDL3 MinGW build
+make -j$(nproc) OPT=-O1 windows
+```
+
+This produces `dist/ViperRecomp-win64/` (`viper.exe`, `SDL3.dll`, `README.txt`) and `dist/ViperRecomp-win64.zip`.
+The exe needs only `SDL3.dll` and standard Windows DLLs (the MinGW runtime is linked statically). If SDL3 for MinGW is
+installed somewhere else, pass `WSYS=/path/to/mingw/sysroot`.
+
+To use it on Windows: unzip, copy your `Viper Racing` game folder next to `viper.exe`, double-click `viper.exe`. The full
+player instructions are in [README-Windows.txt](README-Windows.txt), which ships in the zip as `README.txt`.
+
+Building natively on Windows (MSYS2 MinGW64 with gcc, make, python and SDL3) should work with the same commands, but has not
+been tested; the tested route is the cross-compile.
+
 ## Run
 
 ```
@@ -98,5 +117,6 @@ Options for automated runs (scripted input, screenshots, a virtual gamepad, head
 | `tools/disasm.py` | disassembler: functions, jump tables, cross-references, into a SQLite database |
 | `tools/lift.py` | x86 to C translator |
 | `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, rasterizer, audio, input, SDL front end |
+| `runtime/plat.c` | the only Linux/Windows-specific code: guest memory reservation, fibers/ucontext, paths, timing |
 | `tests/` | differential tests |
 | `NOTES.md` | detailed design notes and findings, in the order they were made |

@@ -1,17 +1,15 @@
-/* Cooperative guest threads (ucontext coroutines). Guest code is not thread-safe (registers are globals),
+/* Cooperative guest threads (ucontext coroutines on Linux, fibers on Windows; see plat.c). Guest code is not thread-safe (registers are globals),
  * so threads only switch at blocking calls: Sleep, WaitForSingleObject, EnterCriticalSection contention, exit. */
 #define _GNU_SOURCE
 #include "shim.h"
-#include <ucontext.h>
-#include <unistd.h>
-#include <time.h>
+#include "plat.h"
 
 enum { T_FREE, T_READY, T_SLEEP, T_WAIT, T_DEAD, T_SUSPENDED };
 enum { W_NONE, W_SLEEP, W_EVENT, W_THREAD, W_CS };
 
 struct regs { u32 eax, ecx, edx, ebx, esp, ebp, esi, edi, RA, fs0; int DF, ftop; u16 fcw, fsw; u8 fvalid; long double fst[8]; };
 struct gthread {
-    ucontext_t ctx; char *cstack; int state, wtype;
+    plat_ctx *ctx; int state, wtype;
     u64 wake_us; u32 wobj, wgen; u32 start, param, exit_code, handle;
     struct regs r;
 };
@@ -22,7 +20,7 @@ static struct { int used; u32 gen; } events[EV_MAX];
 
 extern int rt_set_jb_enabled(int on);
 u64 now_us_ext(void);
-static u64 mono_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (u64)t.tv_sec * 1000000 + t.tv_nsec / 1000; }
+static u64 mono_us(void) { return plat_mono_us(); }
 
 static void save_regs(struct regs *r) {
     r->eax = eax; r->ecx = ecx; r->edx = edx; r->ebx = ebx; r->esp = esp; r->ebp = ebp; r->esi = esi; r->edi = edi; r->RA = RA; r->DF = DF;
@@ -73,12 +71,11 @@ void sched(void) {
                 save_regs(&th[prev].r);
                 if (th[prev].state == T_READY) { /* stays ready */ }
                 cur = i;
-                int was_new = th[i].state == T_READY && th[i].ctx.uc_stack.ss_sp && th[i].wtype == W_NONE && th[i].exit_code == 0xdeadc0de;
-                (void)was_new;
                 th[i].state = T_READY; th[i].wtype = W_NONE;
                 load_regs(&th[i].r);
                 rt_set_jb_enabled(i == 0);
-                swapcontext(&th[prev].ctx, &th[i].ctx);
+                if (!th[prev].ctx) th[prev].ctx = plat_ctx_main();
+                plat_ctx_switch(th[prev].ctx, th[i].ctx);
                 /* resumed here as `prev` */
                 return;
             }
@@ -86,7 +83,7 @@ void sched(void) {
         }
         if (!earliest) { fprintf(stderr, "[sched] deadlock: no runnable threads\n"); exit(74); }
         u64 n2 = mono_us();
-        if (earliest > n2) usleep(earliest - n2 > 20000 ? 20000 : earliest - n2);
+        if (earliest > n2) plat_sleep_us(earliest - n2 > 20000 ? 20000 : earliest - n2);
     }
 }
 
@@ -96,9 +93,8 @@ u32 gthread_create(u32 start, u32 param, int suspended) {
     int i = nth++;
     struct gthread *t = &th[i]; memset(t, 0, sizeof *t);
     t->start = start; t->param = param; t->handle = 0x8000 + i * 4;
-    t->cstack = malloc(2 << 20);
-    getcontext(&t->ctx); t->ctx.uc_stack.ss_sp = t->cstack; t->ctx.uc_stack.ss_size = 2 << 20; t->ctx.uc_link = NULL;
-    makecontext(&t->ctx, thread_entry, 0);
+    if (!th[0].ctx) th[0].ctx = plat_ctx_main();
+    t->ctx = plat_ctx_new(thread_entry, 2 << 20);
     u32 gs = gh_alloc(1 << 20, 0);
     t->r.esp = gs + (1 << 20) - 64; t->r.fcw = 0x37f; t->r.fs0 = 0xffffffff;
     t->state = suspended ? T_SUSPENDED : T_READY;
@@ -111,7 +107,7 @@ u32 gthread_exit_code(u32 h) { int i = gthread_from_handle(h); return (i > 0 && 
 void gthread_exit(u32 code) { th[cur].exit_code = code; th[cur].state = T_DEAD; sched(); abort(); }
 
 void gsleep(u32 ms) {
-    if (nth == 1) { usleep(ms * 1000); return; }
+    if (nth == 1) { plat_sleep_us((u64)ms * 1000); return; }
     th[cur].state = T_SLEEP; th[cur].wake_us = mono_us() + (u64)ms * 1000;
     sched();
 }

@@ -1,7 +1,10 @@
-/* Boot the recompiled game: viper <game dir> [-t] */
+/* Boot the recompiled game: viper [game dir] [-t]
+ * Without a game dir: "Viper Racing" next to the executable, else "Viper Racing" in the current directory. */
 #define _GNU_SOURCE
 #include "shim.h"
 #include <unistd.h>
+#include <SDL3/SDL.h>
+#include "plat.h"
 
 void rt_init(const char *pe);
 void bind_imports(u32 base);
@@ -10,10 +13,22 @@ void list_unimplemented(void);
 void shim_precreate_named(const char *);
 
 int main(int argc, char **argv) {
-    const char *root = argc > 1 ? argv[1] : "Viper Racing";
-    for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "-t")) trace_imports = 1;
+    plat_console_init();
+    const char *root = NULL;
+    for (int i = 1; i < argc; i++) { if (!strcmp(argv[i], "-t")) trace_imports = 1; else if (!root) root = argv[i]; }
     char buf[1100];
-    if (!realpath(root, game_root)) { perror(root); return 1; }
+    if (!root) {
+        static char def[1100]; const char *base = SDL_GetBasePath();
+        snprintf(def, sizeof def, "%sViper Racing", base ? base : "");
+        snprintf(buf, sizeof buf, "%s/Data/race.bin", def);
+        FILE *t = fopen(buf, "rb"); if (t) fclose(t);
+        root = t ? def : "Viper Racing";
+    }
+    if (plat_realpath(root, game_root, sizeof game_root)) {
+        fprintf(stderr, "Game folder not found: %s\nPut your copy of Viper Racing in a folder named \"Viper Racing\" next to the program, or pass its path.\n", root);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Viper Racing", "Game folder not found.\n\nPut your copy of Viper Racing in a folder named \"Viper Racing\" next to the program, or pass its path as an argument.", NULL);
+        return 1;
+    }
     snprintf(buf, sizeof buf, "%s/Data/race.bin", game_root);
     rt_init(buf);
     snprintf(buf, sizeof buf, "%s/Data", game_root);

@@ -1,0 +1,67 @@
+Viper Racing - recompiled (Windows 64-bit)
+==========================================
+
+This is a native 64-bit rebuild of Viper Racing (1998). It does not need DirectX, compatibility modes or wrappers:
+graphics, sound and input go through SDL3 (SDL3.dll, included).
+
+The original game files are NOT included. You need your own copy of Viper Racing.
+
+
+Setup
+-----
+
+1. Unzip this folder anywhere, for example C:\Games\ViperRecomp
+
+2. Copy your Viper Racing game folder into it and name it exactly "Viper Racing". The result must look like this:
+
+     ViperRecomp-win64\
+       viper.exe
+       SDL3.dll
+       README.txt
+       Viper Racing\
+         Data\race.bin
+         Config\
+         viper.reg
+         ...
+
+   The game folder is the installed game directory (the one containing "Data" and "Config"), as installed from the
+   original CD.
+
+3. Double-click viper.exe.
+
+   If the game folder is somewhere else, run it from a command prompt with the path:
+
+     viper.exe "D:\Games\Viper Racing"
+
+
+Playing
+-------
+
+- The game opens in a resizable window. Menus use the mouse; default driving keys are the arrow keys, Space resets the car.
+- Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
+  Tick "Force Feedback" there for rumble.
+- Settings, saves and replays are stored in "Viper Racing\Config", as in the original game.
+
+
+Options
+-------
+
+Options are environment variables. Set them in a command prompt before starting, for example:
+
+    set VIPER_SCALE=1
+    viper.exe
+
+  VIPER_SCALE=k         initial window size multiplier (default 2)
+  VIPER_NOSOUND=1       no sound
+  VIPER_FILTER=0        original blocky textures (no smoothing)
+  VIPER_PROF=1          print the frame rate
+
+
+Problems
+--------
+
+- When started by double-click, messages are written to viper_log.txt (in the folder you started from).
+  Started from a command prompt, they are printed there instead.
+- The game's own logs are "Viper Racing\log.log" and "Viper Racing\except.log".
+- "Game folder not found": the "Viper Racing" folder is missing or misnamed, see Setup step 2.
+- Windows SmartScreen may warn because the program is not signed: choose "More info" > "Run anyway".

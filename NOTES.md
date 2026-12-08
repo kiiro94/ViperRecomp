@@ -209,3 +209,24 @@
   (e.g. lap time 0:15 vs 0:10) - compare race shots by eye / regional means, menus by pixel diff.
 - Not a bug: under Wine in a 640x480 display the race runs at 640x480 (only mode offered); with 1024x768 available the game picks
   1024x768 for races in both builds, and the HUD is then 640 px wide, centred - identical in Wine and ours.
+
+## Windows build (2026-12-08)
+- `make OPT=-O1 windows` cross-compiles with MinGW-w64 (Fedora: mingw64-gcc, mingw64-SDL3) into build/win/ and packages
+  dist/ViperRecomp-win64{,.zip} = viper.exe + SDL3.dll + README-Windows.txt. Imports: SDL3.dll + system DLLs only
+  (-static-libgcc, static winpthreads). GUI subsystem; 16 MB main stack (Windows default is 1 MB).
+- runtime/plat.{h,c} holds all host-specific code; shims never include <windows.h> (its macros clash with the Win32 names
+  they implement). Windows specifics:
+  - guest memory: 4 GB MEM_RESERVE + vectored exception handler that commits 64K on first touch. The kernel does not run
+    user exception handlers, so anything the OS writes into guest memory must be committed first: plat_commit() in
+    ReadFile/WriteFile and MapViewOfFile.
+  - guest threads: fibers (ConvertThreadToFiber/CreateFiber/SwitchToFiber) instead of ucontext.
+  - error escape: __builtin_setjmp/__builtin_longjmp on both platforms (MinGW's longjmp does SEH unwinding).
+  - no weak symbols on PE (import_dispatch / present_hook defaults are #ifndef _WIN32).
+  - files opened O_BINARY; FindFirstFile uses plat_wildcard (no fnmatch); localtime_r -> localtime_s.
+  - file views: the file is read into the view (written back on unmap if shared+writable) instead of mmap.
+  - console: attaches to the parent console when started from a terminal, otherwise logs to viper_log.txt.
+- main.c: with no argument the game folder defaults to "Viper Racing" next to the executable (SDL_GetBasePath), then the
+  current directory; a missing folder gives a message box.
+- Verified under Wine 11 (headless gamescope): the zip layout with no arguments boots, reaches a race at 60 fps and exits
+  cleanly; race screenshot matches the Linux build. Not verified on real Windows; audio and gamepad untested there.
+- Linux regression after the port: main menu pixel-identical, race, threads and file views OK.

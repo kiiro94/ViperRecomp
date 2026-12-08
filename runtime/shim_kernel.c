@@ -6,7 +6,14 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
-#include <fnmatch.h>
+#include "plat.h"
+#ifdef _WIN32
+#define localtime_r(t, r) (localtime_s((r), (t)) ? NULL : (r))
+#define gmtime_r(t, r) (gmtime_s((r), (t)) ? NULL : (r))
+#endif
+#ifndef O_BINARY
+#define O_BINARY 0
+#endif
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -267,7 +274,7 @@ SHIM(CreateFileA, 7) {
     u32 access = A(1), disp = A(4);
     int flags = (access & 0x40000000) ? ((access & 0x80000000) ? O_RDWR : O_WRONLY) : O_RDONLY;
     switch (disp) { case 1: flags |= O_CREAT | O_EXCL; break; case 2: flags |= O_CREAT | O_TRUNC; break; case 4: flags |= O_CREAT; break; case 5: flags |= O_TRUNC; break; }
-    int fd = open(hp, flags, 0644);
+    int fd = open(hp, flags | O_BINARY, 0644);
     if (trace_imports || fd < 0) fprintf(stderr, "[CreateFileA \"%s\" -> %s %s]\n", name, hp, fd < 0 ? strerror(errno) : "ok");
     if (fd < 0) { set_errno_error(); return 0xffffffff; }
     u32 h = h_new(H_FILE); h_get(h)->fd = fd;
@@ -284,6 +291,7 @@ SHIM(ReadFile, 5) {
     if (hv == 1) { if (A(3)) W32(A(3), 0); return 1; }
     struct handle *h = h_get(hv);
     if (!h || h->fd < 0) { last_error = 6; return 0; }
+    plat_commit(G + A(1), A(2));                  /* Windows: the kernel can't commit guest pages on demand */
     ssize_t n = read(h->fd, G + A(1), A(2));
     if (n < 0) { set_errno_error(); return 0; }
     if (A(3)) W32(A(3), n);
@@ -294,6 +302,7 @@ SHIM(WriteFile, 5) {
     if (hv == 2 || hv == 3) { fwrite(G + A(1), 1, A(2), stderr); if (A(3)) W32(A(3), A(2)); return 1; }
     struct handle *h = h_get(hv);
     if (!h || h->fd < 0) { last_error = 6; return 0; }
+    plat_commit(G + A(1), A(2));
     ssize_t n = write(h->fd, G + A(1), A(2));
     if (n < 0) { set_errno_error(); return 0; }
     if (A(3)) W32(A(3), n);
@@ -319,7 +328,7 @@ SHIM(DuplicateHandle, 7) {      /* (srcproc, src, dstproc, *dst, access, inherit
     return 1;
 }
 SHIM(DeleteFileA, 1) { char hp[2048]; host_path(GS(A(0)), hp, sizeof hp); if (unlink(hp)) { set_errno_error(); return 0; } return 1; }
-SHIM(CreateDirectoryA, 2) { char hp[2048]; host_path(GS(A(0)), hp, sizeof hp); if (mkdir(hp, 0755)) { set_errno_error(); return 0; } return 1; }
+SHIM(CreateDirectoryA, 2) { char hp[2048]; host_path(GS(A(0)), hp, sizeof hp); if (plat_mkdir(hp)) { set_errno_error(); return 0; } return 1; }
 SHIM(SetFileAttributesA, 2) { return 1; }
 SHIM(CopyFileA, 3) {
     char a[2048], b[2048]; host_path(GS(A(0)), a, sizeof a); host_path(GS(A(1)), b, sizeof b);
@@ -354,7 +363,7 @@ static void fill_find(u32 p, const char *dir, const char *name) {
 static int find_next(struct handle *h, u32 out) {
     struct dirent *e;
     while ((e = readdir(h->dir))) {
-        if (fnmatch(h->pat, e->d_name, FNM_CASEFOLD) == 0 || (!strcmp(h->pat, "*.*") && 1)) { fill_find(out, h->dirpath, e->d_name); return 1; }
+        if (plat_wildcard(h->pat, e->d_name)) { fill_find(out, h->dirpath, e->d_name); return 1; }
     }
     return 0;
 }
@@ -372,11 +381,14 @@ SHIM(FindFirstFileA, 2) {
 }
 SHIM(FindNextFileA, 2) { struct handle *h = h_get(A(0)); if (!h || !find_next(h, A(1))) { last_error = 18; return 0; } return 1; }
 SHIM(FindClose, 1) { struct handle *h = h_get(A(0)); if (h) { if (h->dir) closedir(h->dir); h->kind = H_NONE; } return 1; }
-/* ---- file mappings: views are mmap(MAP_FIXED)ed straight into the guest window at 0x60000000-0x7f000000 ---- */
+/* ---- file mappings: views live in the guest window at 0x60000000-0x7f000000. Linux: mmap(MAP_FIXED) of the file.
+ *      Windows: the file is read into the view (written back on unmap for shared writable views). ---- */
+#ifndef _WIN32
 #include <sys/mman.h>
+#endif
 #define VIEW_LO 0x60000000u
 #define VIEW_HI 0x7f000000u
-static struct { u32 addr, len; } views[256], vfree[256]; static int nviews, nvfree; static u32 vtop = VIEW_LO;
+static struct { u32 addr, len; int fd, writeback; u64 off, n; } views[256]; static struct { u32 addr, len; } vfree[256]; static int nviews, nvfree; static u32 vtop = VIEW_LO;
 static u32 view_alloc(u32 len) {                  /* len is 64K-aligned */
     for (int i = 0; i < nvfree; i++) if (vfree[i].len >= len) {
         u32 a = vfree[i].addr; vfree[i].addr += len; vfree[i].len -= len; if (!vfree[i].len) vfree[i] = vfree[--nvfree]; return a;
@@ -389,7 +401,11 @@ SHIM(CreateFileMappingA, 6) {                     /* (hFile, sa, protect, sizeHi
     int fd;
     if (hf == 0xffffffff) {                       /* pagefile-backed section */
         if (!size) { last_error = 87; return 0; }
+#ifdef _WIN32
+        fd = -1;                                  /* zero-filled memory, not shared between views */
+#else
         fd = memfd_create("viper-section", 0); if (fd < 0 || ftruncate(fd, size)) { last_error = 8; return 0; }
+#endif
     } else {
         struct handle *h = h_get(hf); if (!h || h->fd < 0) { last_error = 6; return 0; }
         struct stat st; fstat(h->fd, &st);
@@ -417,16 +433,29 @@ SHIM(MapViewOfFile, 5) {                          /* (hMap, access, offHigh, off
     u32 a = view_alloc(len); if (!a) { last_error = 8; return 0; }
     /* map the file part, the tail of the 64K slot stays anonymous zero memory (Windows reserves the rest of the granule) */
     u32 flen = (u32)((n + 0xfff) & ~0xfffull);
+#ifdef _WIN32
+    (void)flen; plat_commit(G + a, len); memset(G + a, 0, len);
+    if (h->fd >= 0) {
+        _lseeki64(h->fd, (long long)off, SEEK_SET);
+        for (u64 got = 0; got < n;) { int r = read(h->fd, G + a + got, (unsigned)(n - got > (1u << 30) ? (1u << 30) : n - got)); if (r <= 0) break; got += r; }
+    }
+#else
     void *p = mmap(G + a, flen, PROT_READ | PROT_WRITE, (copy ? MAP_PRIVATE : MAP_SHARED) | MAP_FIXED, h->fd, off);
     if (p == MAP_FAILED) { fprintf(stderr, "[MapViewOfFile mmap: %s]\n", strerror(errno)); last_error = 8; return 0; }
-    if (nviews < 256) { views[nviews].addr = a; views[nviews++].len = len; }
+#endif
+    if (nviews < 256) { views[nviews].addr = a; views[nviews].len = len; views[nviews].writeback = !copy && h->fd >= 0;
+                        views[nviews].fd = views[nviews].writeback ? dup(h->fd) : -1; views[nviews].off = off; views[nviews++].n = n; }
     if (trace_imports) fprintf(stderr, "[MapViewOfFile %x off=%llx n=%llu -> %x%s]\n", A(0), (unsigned long long)off, (unsigned long long)n, a, copy ? " (private)" : "");
     last_error = 0; return a;
 }
 SHIM(UnmapViewOfFile, 1) {
     u32 a = A(0);
     for (int i = 0; i < nviews; i++) if (views[i].addr == a) {
-        mmap(G + a, views[i].len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_NORESERVE, -1, 0);
+#ifdef _WIN32
+        if (views[i].writeback) { _lseeki64(views[i].fd, (long long)views[i].off, SEEK_SET); write(views[i].fd, G + a, (unsigned)views[i].n); }
+#endif
+        if (views[i].fd >= 0) close(views[i].fd);
+        plat_decommit_zero(G + a, views[i].len);
         if (nvfree < 256) { vfree[nvfree].addr = a; vfree[nvfree++].len = views[i].len; }
         views[i] = views[--nviews]; return 1;
     }

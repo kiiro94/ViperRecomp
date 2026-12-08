@@ -289,7 +289,7 @@ static void *worker(void *arg) {
 void raster_flush(void) {
     if (!ntq) return;
     if (!nworkers) {
-        const char *e = getenv("VIPER_THREADS"); long n = e ? atol(e) : sysconf(_SC_NPROCESSORS_ONLN) - 1;
+        const char *e = getenv("VIPER_THREADS"); extern int plat_ncpu(void); long n = e ? atol(e) : plat_ncpu() - 1;
         if (n > 63) n = 63; if (n < 0) n = 0;
         for (long i = 0; i < n; i++) pthread_create(&workers[i], NULL, worker, NULL);
         nworkers = n ? n : -1;
