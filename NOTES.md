@@ -1,0 +1,211 @@
+# Viper Racing static recomp — notes
+
+## Layout of the original
+- `Viper Racing.exe` (389 KB): launcher stub. 16 KB code, imports only KERNEL32/USER32/ADVAPI32/WSOCK32/VERSION.
+  Looks for `Data/race.bin`; error string "Can not find race.bin!!!" is in Data/ResolutionChanger.exe.
+- `Data/race.bin`: **the real game**, a PE32 i386, ImageBase 0x400000.
+  .text 0xC630D bytes @0x401000 (~236k insns, 8.7k funcs by `ret` count, clean decode),
+  .rdata @0x4C8000, .data @0x4CF000 (0x1F000), .rsrc @0x571000, entry RVA 0xBDE10.
+  Heavy x87 (21k insns) = physics, so recomp must keep exact x87 semantics (80-bit / precision control).
+- Assets: `*.res/*.trk/*.car` start with magic `0TSR` (reversed "RST0") = resource-table container; `.tex` = "0SER XET" ("TEX RES0").
+  `Config/*.sco` scores, `options.cfg` text.
+
+## API surface to shim (from imports + GUIDs in rdata)
+- DDRAW: DirectDrawCreate, DirectDrawEnumerateA; IDirectDraw/2, IDirectDrawSurface/2/3
+- D3D: **IDirect3D2** (DX5 DrawPrimitive-style, HAL/RGB/Ramp/MMX device GUIDs). No D3D7+.
+- DSOUND (DirectSoundCreate), DINPUT (DirectInputCreateA, keyboard+joystick), WINMM (2), WSOCK32 (18, multiplayer), TAPI32 (12, modem), KERNEL32 (105), USER32 (36), GDI32 (5), ole32 (3)
+- Game also has its own software blitters (alpha blit, clear_noalpha_16).
+
+## Plan
+1. Disassembly DB: recursive descent from entry + vtable/ jump-table discovery; function list, xrefs, import thunks. (`tools/`)
+2. Lifter: x86 -> C (flat memory, register vars, lazy flags, x87 as long double). Load .data/.rdata at original addresses (32-bit; map at 0x400000 via mmap or build as -m32).
+3. Win32 / DDraw / D3D2 / DSound / DInput shims on SDL3 + Vulkan (D3D2 vertex/texture/state -> Vulkan pipeline).
+4. Bring-up: boot to menu, then race; fix lifter bugs by diffing against Wine run.
+
+## Open decisions
+- Build as 32-bit (-m32, needs glibc-devel.i686 + 32-bit SDL/Vulkan) vs 64-bit with emulated 32-bit address space (preferred: 64-bit host, guest memory = 4 GB mmap'd window, all guest pointers are u32).
+
+## Progress
+- [x] Step 1: `tools/disasm.py` -> `analysis/race.db` (sqlite: insns, funcs, xrefs, thunks, jtables, gaps, meta).
+  Run: `.venv/bin/python -I tools/disasm.py "Viper Racing/Data/race.bin" analysis/race.db` (~7 s).
+  Result: 8485 funcs, 224k insns, 93.4% of .text covered, 0 `(bad)` insns, 39 IAT thunks, 98 jump tables (895 targets).
+  Seeding: entry + call targets + code pointers in data/immediates + gap-driven (skip lea/nop padding,
+  skip dword jump tables, trial-decode all local control flow must decode cleanly). Leftover gaps are
+  mostly byte lookup tables embedded in .text. Jump tables are bounded by the preceding `cmp reg,N; ja`.
+  Indirect calls (~1170, mostly `call [eax+off]` COM vtable calls): NOT resolved statically by design --
+  lifter emits a runtime dispatch through guest memory; shim COM objects get vtables whose slots hold
+  guest-address stubs that trap into host functions (same mechanism for IAT imports).
+- [~] Step 2: lifter. `tools/lift.py` + `runtime/rt.h`, `runtime/rt.c`.
+  Generate: `.venv/bin/python -I tools/lift.py "Viper Racing/Data/race.bin" analysis/race.db --all build/` (copy runtime/rt.* into build/),
+  build: `gcc -O0 -w -c gen_NNN.c` each, link with rt.c (-DRT_MAIN gives `rt_test <exe> <hexaddr> args...`).
+  Model: guest regs are globals (eax..edi), flags are per-function locals (eager, gcc DCEs them), x87 = long double stack
+  with precision-control rounding (fprc), guest memory = 4 GB mmap window `G`, call = push retaddr + C call, `ret N` pops.
+  Indirect call/jmp -> `dispatch(addr)` (binary search in gen_tab; imports will be host shims at 0xF0000000+4n).
+  Status: all 8.5k funcs lift and compile (syntax-checked, -O0 builds+links in 5 s). ~800 gap-seeded junk functions are
+  rejected (data decoded as code; should be purged from disasm.py). Still UNIMPL: pushfd/popfd (55), idiv r/m8 (14),
+  rcr/rcl (16), shld (5), a few x87 (fxam, fldenv/fnstenv), `fs:` writes.
+  Tested by hand: tests/t_fpu.c (fld/fmul/fadd/ret 4 -> OK), cmp/sbb/inc leaf OK. NO differential testing yet
+  (no x86 oracle: pip install of unicorn was blocked by the permission classifier -- user must allow it or use Wine/qemu-user).
+
+## Differential testing (tests/difftest.py)
+- Oracle = Unicorn running the original code; lifted C is built as `build/libgen.so` (gcc -shared -fPIC, rt.c + gen_*.c) and
+  driven via ctypes. Random regs/args/arena/demand-paged memory, compares GPRs, x87 stack, memory. Only runs the lifted side
+  when Unicorn completed cleanly. `--trace` (needs `libgen_trace.so`, built with -DRT_TRACE) does a lockstep per-insn register
+  diff and prints the first divergence. Only `source in (call,entry)` funcs are tested by default (ptr/gap seeds are partly bogus).
+  Parallel: 8 workers with --skip/--limit. NB: `pgrep -f` in a wait-loop matches itself -- poll for output files instead.
+- State (2026-12-06): 9559 ok vs 85 mismatching runs over ~2.9k real functions x10 trials. Known benign noise: rdtsc,
+  x87 NaN sign, QEMU-vs-libm sin/cos/atan last-bit, fsw exception bits. Unexplained: 0x405710, 0x427db0, 0x401990, 0x436030,
+  0x42a7d0, 0x476780, 0x49bc00 (small counts) -- investigate with --trace.
+- Bugs this found+fixed: entry label (fn body can start before its entry), overlapping `rep movsd`, non-LIFO `ret`
+  (push retaddr; jmp / pop;jmp) -> `RA` global + UNWIND switch, x87 empty-tag tracking (fxam), rcr/rcl/shld/pushfd etc.
+- Coverage caveat: random inputs mean deep/state-dependent paths (most game logic behind globals) are barely exercised;
+  next real validation is whole-program bring-up vs Wine.
+
+## Step 3: shims / boot (state 2026-12-06)
+- Layout: `runtime/{rt.h,rt.c}` (guest mem, dispatch), `shim.{h,c}` (import binding by name, WSOCK32 ordinals, guest heap, `guest_call`),
+  `shim_kernel.c` (KERNEL32, registry-less file/path mapping, named objects, WSOCK/TAPI stubs), `shim_user.c` (USER32/GDI32/registry from
+  viper.reg, DirectX entry points = stubs), `threads.c` (cooperative guest threads via ucontext; switch only at Sleep/Wait/CS contention),
+  `main.c` (boot driver). Build: `make -j16` (build/viper), `make dbg` (build/viper_dbg: ring buffer of last 8192 guest insns dumped on
+  fatal errors), `make gen` re-lifts. Run: `build/viper "Viper Racing" [-t]` (-t traces every import call). The game writes its own
+  log to `Viper Racing/log.log` -- very useful.
+- Shim API: `SHIM(Name, nargs) { ... A(i) ... return eax; }` auto-registers; unknown imports abort with the name.
+- Findings: race.bin is launched by the stub exe which pre-creates semaphore "MGI Viper Racing 1998 Canary" (we do it in main.c);
+  `C:\\Viper\\` maps to the game dir; thread id passed to CreateThread must equal GetCurrentThreadId() in that thread; DuplicateHandle+
+  CloseHandle is used as a flush idiom (needs real dup).
+- Lifter bug found by boot: `push [esp+x]` / `call [esp+x]` must evaluate the operand before decrementing esp (fixed).
+- Boot now gets through CRT init, loading window, worker thread, main window creation, then exits at "Unable to create DirectDraw Object".
+- NEXT: COM shims. Plan: COM object = guest block [vtbl][refcnt][host id]; vtable slots hold dynamic import-stub addresses;
+  start with logging stubs for IDirectDraw/2, Surface/2/3, Palette, Clipper, IDirect3D2, Device2, Texture2, Viewport2, Material2, Light,
+  IDirectSound(+Buffer), IDirectInput(A)+Device(A) to learn the call sequence, then implement for real (SDL3 window + software rasterizer
+  for D3D2 first; Vulkan later). SDL 3.4.22 headers are installed.
+
+## COM layer (2026-12-06)
+- `runtime/com.{h,c}`: interface tables (method name + stdcall arg count incl. `this`) for IDirectDraw/2, Surface/2/3, Palette, Clipper,
+  IDirect3D2, Device2, Texture2, Viewport2, Material2, Light, IDirectSound(+Buffer), IDirectInputA/2A, DeviceA/2A. A COM object is a guest
+  block [vtbl][iface idx][host obj id]; vtable slots are dynamic import stubs (`import_register_dynamic`) -> generic handler that logs
+  (`-t`), handles QueryInterface (by IID table; unknown IIDs are logged + E_NOINTERFACE)/AddRef/Release, else dispatches to an override
+  registered with `COM(IDirectDraw, Method) { ... A(1).. }` (family names: IDirectDraw covers DD/DD2, IDirectDrawSurface covers 1/2/3, ...).
+  Unimplemented methods log and return S_OK -- DANGEROUS if the method has out-params (game then derefs NULL): implement those.
+- `shim_dx.c`: DirectDraw (modes, caps, real memory-backed surfaces: primary flip chain, backbuffers, zbuffer attach, Lock/Unlock, Blt/BltFast with
+  colorfill/colorkey/stretch, Flip swaps pixel memory and calls `present_hook`), DirectInput (keyboard device, joystick = not installed),
+  DirectSound (buffers with memory, silent). `shim_d3d.c`: D3D2 object plumbing, caps (HAL), texture formats; all drawing is a no-op.
+- GOTCHA: always honor the caller's `dwSize` for out-structs (game was built with DX3 headers: D3DDEVICEDESC is 204 bytes, we wrote 252 and
+  clobbered a return address).
+- STATE: the game now runs its main loop: loads *.res (CreateFileMapping fails -> it falls back to "fake memory map" = read whole file),
+  skips the intro video (DirectShow CoCreateInstance fails gracefully), pumps DirectInput, BeginScene/EndScene, Lock/Unlock primary.
+  Nothing is displayed yet.
+- NEXT: (1) SDL3 window + present_hook (blit primary surface 16bpp -> texture) + message pump (WM_* from SDL events into the guest wndproc,
+  GetMessage/PeekMessage), keyboard state for DirectInput; (2) D3D2 rasterizer: DrawPrimitive/DrawIndexedPrimitive with D3DTLVERTEX
+  (pre-transformed) or D3DVERTEX/LVERTEX (needs transform/lighting), texture handles -> surfaces, render states, Viewport Clear;
+  (3) DirectSound mixing via SDL audio; (4) CreateFileMapping/MapViewOfFile for the .res files; (5) differential-test regression suite
+  after lifter changes.
+
+## SDL front end (2026-12-08)
+- `runtime/sdl.c`: window opens on first Flip; `present_hook` uploads the front buffer (RGB565/XRGB8888/8-bit via palette) to a streaming
+  texture, letterboxed + nearest scaling. SDL keyboard -> DirectInput state (`di_keys`, DIK set-1 codes) + WM_KEYDOWN/UP (VK codes);
+  mouse -> WM_MOUSEMOVE/LBUTTON* in 640x480 logical coords. Message queue serves PeekMessage/GetMessage; DispatchMessage calls the guest
+  wndproc (window procs now looked up by class name). ShowWindow(main) sends WM_ACTIVATEAPP/NCACTIVATE/ACTIVATE/SETFOCUS.
+- Automation env vars: `SDL_VIDEO_DRIVER=offscreen` (no window), `VIPER_SHOT=N:file.png`, `VIPER_EXIT_AFTER=N`,
+  `VIPER_SCRIPT="frame:click:x,y;frame:key:VK;frame:dik:C8=1;frame:shot:file.png"`, `VIPER_SCALE=k`.
+- Build: `make -j16 OPT=-O1` (11 s from clean; flags are not tracked -> `rm build/*.o` when changing OPT). `make dbg` for the ring-buffer build.
+- STATE: main menu and Quick Race screen render correctly and respond to mouse (shots/f300.png, shots/qr2.png). The 3D car preview is empty
+  (D3D draws are no-ops). Main menu "Quick Race" button = (560,160) logical.
+- NEXT: D3D2 rasterizer (DrawPrimitive/DrawIndexedPrimitive, textures via IDirect3DTexture2 handles, render states, Viewport Clear,
+  z-buffer), then DirectSound output, then CreateFileMapping.
+
+## D3D software rasterizer (2026-12-08)
+- `runtime/raster.c`: DrawPrimitive/DrawIndexedPrimitive (tri list/strip/fan; points/lines ignored), D3DVERTEX/LVERTEX/TLVERTEX
+  (D3DVERTEX lighting NOT implemented: drawn white; the game uses LVERTEX for everything seen so far). World*View*Proj transform,
+  near/far clipping, viewport mapping (SetViewport2 + v1 SetViewport), perspective-correct UVs, gouraud/flat, 16-bit z-buffer with
+  all compare funcs, colour key (COLORKEYENABLE), alpha test, alpha blend (all D3DBLEND factors), specular add, vertex fog,
+  texture blend modes DECAL/MODULATE/DECALALPHA/MODULATEALPHA/COPY, wrap/clamp addressing, cull modes. Point sampling only.
+  Viewport Clear uses the background material colour.
+- Textures: `Texture2::GetHandle` maps handle -> surface; `Load` copies pixels + colour key. Each surface keeps an ARGB8888 cache
+  (`tcache`/`tkey`) rebuilt when `tdirty` (set by Unlock/Blt/BltFast/SetColorKey/Load).
+- Deferred + parallel: triangles are queued with a snapshot of render state; `raster_flush()` rasterizes 16-row bands on a thread
+  pool (`VIPER_THREADS`, default nproc-1) at EndScene, Clear, SetRenderTarget, Texture Load and every DirectDraw surface
+  Lock/Blt/BltFast/Flip/GetDC/SetColorKey. Order is preserved within each band, so the output equals the serial result.
+- Bug fixed: z-buffer surfaces were detected with caps 0x400 instead of DDSCAPS_ZBUFFER (0x20000) -> no depth test.
+- Perf (16 cores, -O1 game code, -O2 runtime via RTOPT): race at Dundas ~62 fps (looks like the 60 Hz vsync cap), was 20 fps serial.
+  `VIPER_PROF=1` prints fps every 100 frames.
+- STATE: menus, car preview, starting grid and a full race at Dundas render correctly; throttle via DirectInput works
+  (shots/p1600.png). Race start script: `VIPER_SCRIPT="320:click:560,160;400:click:552,440;600:click:552,440"`.
+- NEXT: DirectSound output via SDL audio; bilinear filtering (TEXTUREMAG/MIN = LINEAR) as an option; CreateFileMapping;
+  D3DVERTEX lighting if anything uses it; joystick/gamepad via SDL; compare against Wine screenshots.
+
+## Sound (2026-12-08)
+- The game mixes everything itself and writes the DirectSound PRIMARY buffer (coop level 4 = WRITEPRIMARY, one buffer with
+  DSBCAPS_PRIMARYBUFFER, format 22050 Hz / 16-bit / stereo via SetFormat). It locks small chunks at the write cursor each frame.
+- `runtime/audio.c` (DirectSound moved out of shim_dx.c): the primary buffer is a ~250 ms ring in guest memory created at SetFormat;
+  an SDL3 audio stream callback copies from the ring at the play cursor and advances it, so GetCurrentPosition tracks the real
+  device. Write cursor = play + 10 ms. Lock handles wrap-around and FROMWRITECURSOR/ENTIREBUFFER. Play/Stop/GetStatus/GetFormat/
+  SetCurrentPosition/GetCaps (reports the ring size). Secondary buffers are memory only (the game does not use them).
+- Without an audio device the cursor advances by wall clock. `VIPER_NOSOUND=1` disables audio, `VIPER_WAV=file.raw` dumps the
+  exact device stream (s16 stereo 22050). Device opens via PipeWire on this machine.
+- Verified: a race capture (shots/race_audio.wav) is continuous, smooth signal (no garbage/noise), little clipping.
+
+## Texture filtering (2026-12-08)
+- Bilinear filtering in raster.c when TEXTUREMAG (0x11) or TEXTUREMIN (0x12) asks for LINEAR (the game sets both to 2). Colour-keyed
+  texels are dropped from the 2x2 footprint and the rest renormalised; a pixel whose unkeyed weight is < 0.5 is discarded, which
+  gives clean cut-out edges (trees, fences) without dark fringes. No mipmaps (the game doesn't use them; distant detail aliases).
+- `VIPER_FILTER=0` forces point sampling, `=1` forces bilinear. Race stays at the ~62 fps cap either way. Compare shots/filt0.png / filt1.png.
+
+## Gamepad (2026-12-08)
+- The game creates DirectInput 5, enumerates joysticks (EnumDevices type 4, ATTACHEDONLY), creates device 0 with c_dfDIJoystick,
+  QIs IDirectInputDevice2, sets DIPROP_DEADZONE, creates 2-3 force-feedback effects, and reads it with Poll + GetDeviceState(0x50)
+  from the input tick (0x416ea0, axis = (v - 32768) / 32768). It only polls joysticks referenced by a binding.
+- `runtime/input.c` (DirectInput moved out of shim_dx.c): first SDL gamepad = DirectInput joystick "VIPRJOY0". Axes X/Y = left stick,
+  Z = LT - RT (XInput-style shared trigger axis), Rx/Ry = right stick; buttons 1-10 = A B X Y LB RB Back Start LS RS; POV = d-pad.
+  SetDataFormat is honoured generically (object GUID/type -> offset); DIPROP_RANGE/DEADZONE/SATURATION per axis; GetCapabilities,
+  EnumObjects, GetDeviceInfo, GetDeviceStatus. Force-feedback effects are stub objects (IDirectInputEffect) - no rumble yet.
+- CRITICAL BUG FIXED: COM argument counts were wrong for CreateEffect (5), EnumCreatedEffectObjects (4), SendDeviceData (5) and also
+  EnumAttachedSurfaces (3), UpdateOverlay (6), BeginIndexed (6). CreateEffect's wrong count corrupted the guest stack: with any
+  gamepad attached the game silently returned from its entry point at startup. Whole table audited against the DX5 headers.
+- Bindings: use the in-game Options > Controls presets (keyboard / joystick / wheel) or click a field and press a control.
+  Joystick preset = steer "Joy Left/Right" (X axis), throttle Button 1 (A), brake Button 2 (B). Hand-written "Joy AX+" style
+  entries in options.cfg are rewritten by the game; don't hand-edit.
+- Main thread now yields to the other cooperative guest threads at every PeekMessage and Flip (Windows would preempt there).
+- Testing without hardware: `VIPER_VIRTUALPAD=1` attaches an SDL virtual gamepad; script actions `pad:AXIS=float` (SDL axis index)
+  and `padb:BUTTON=0/1`. `VIPER_JOYLOG=1` logs what GetDeviceState returns. Verified: joystick preset + A + stick right -> 74 mph and
+  steering (shots/padrace.png). Testing used a scratch game dir (Data symlinked, Config copied) so the real options.cfg is untouched.
+
+## File mappings (2026-12-08)
+- The game maps its .res resource files read-only (CreateFileMappingA PAGE_READONLY + MapViewOfFile whole file) and previously fell
+  back to reading them into heap memory ("Couldn't create file mapping" in log.log).
+- shim_kernel.c: H_MAPPING handles (dup'd fd, size, protect). Views live in a dedicated guest range 0x60000000-0x7f000000 (after the
+  GH heap), 64K-granular first-fit with reuse; MapViewOfFile mmap(MAP_FIXED)s the file into the guest window at that address
+  (MAP_SHARED for FILE_MAP_WRITE on a writable mapping, else MAP_PRIVATE so stray writes never reach the file). UnmapViewOfFile
+  restores anonymous memory. Pagefile-backed sections (hFile = -1) use memfd. Writable mappings larger than the file extend it;
+  read-only ones fail like Windows. Offsets must be 64K-aligned (ERROR_MAPPED_ALIGNMENT). Named sections are not shared by name.
+- Verified: 10 map/unmap pairs during boot + race, address reuse works, log.log no longer reports the failure, race renders.
+
+## Rumble (2026-12-08)
+- With Options > Controls > Force Feedback on, the game creates two DirectInput constant-force effects (X and Y axis of an FF
+  stick/wheel) and a spring (GUID_Spring), starts them, and updates both constant forces ~30x/s via SetParameters(DIEP_TYPESPECIFICPARAMS).
+  The X force follows steering load, Y follows longitudinal load; both jump on impacts and kerbs.
+- input.c: real IDirectInputEffect state (type, gain, magnitude, playing) incl. Start/Stop/Unload/GetEffectStatus and
+  SendForceFeedbackCommand (reset/stopall/pause/continue/actuators on/off). ff_update() maps the force vector to
+  SDL_RumbleGamepad: low-frequency motor = peak-held (120 ms decay) size of sudden force changes x2.5 (bumps, impacts);
+  high-frequency motor = 35% of the steady force magnitude (road load). 250 ms duration, refreshed on every update, so rumble
+  stops by itself if the game stops sending. The spring has no rumble equivalent and is ignored.
+- `VIPER_FFLOG=1` logs forces and motor levels; the virtual pad logs received rumble. Verified end to end: during a scripted race the
+  virtual pad received 600 rumble updates, peaks low=65535 (wall hit) / high=25524.
+- Tuning knobs if it feels wrong on real hardware: the 2.5 jolt gain, 0.12 s decay and 0.35 steady share in ff_update().
+
+## Wine side-by-side (2026-12-08)
+- `tools/wine_compare.sh` runs the original game under Wine 11 inside a headless gamescope (`--backend headless`, 1024x768; no window,
+  no mode switch on the real desktop), Wine audio off, throwaway prefix, scratch game copy. `tools/xtool.c` (XTest via libXtst.so.6
+  without headers) injects clicks/keys and grabs the game window (XGetImage, clipped, with fallbacks). The same steps run on the
+  recompiled build by frame number; shots/{wine,recomp,cmp} + pixel-diff summary. Our screenshots now save the game's front buffer
+  at native resolution (not the scaled window).
+- Results: main menu identical (0 px at 4% fuzz); quick race / grid differ only by the rotating car preview, cursor and edge pixels;
+  race views match in content, colour, fog and HUD (regional mean colours within 1/255) - remaining per-pixel differences are on
+  edges/texture detail from the ~0.2 s timing offset between captures (Wine runs on wall clock).
+- BUG FOUND + FIXED: GetLocaleInfoA was a stub returning 0 with the buffer untouched, so the CRT's decimal point (LOCALE_SDECIMAL)
+  was garbage and the lap timer read "0:18E5" instead of "0:18.5". Now returns en-US values for all common LCTYPEs.
+- Capture robustness: xtool nudges the pointer before each click (a click at the previous click's position was ignored), clicks
+  RACE twice, and grabs the TOPMOST visible window (Wine leaves the old 640x480 window around with a stale frame after the race's
+  mode switch). Waits are generous because Wine runs on wall clock; race captures therefore land at different race times
+  (e.g. lap time 0:15 vs 0:10) - compare race shots by eye / regional means, menus by pixel diff.
+- Not a bug: under Wine in a 640x480 display the race runs at 640x480 (only mode offered); with 1024x768 available the game picks
+  1024x768 for races in both builds, and the HUD is then 640 px wide, centred - identical in Wine and ours.

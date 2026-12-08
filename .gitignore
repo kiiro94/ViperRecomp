@@ -1,0 +1,18 @@
+# Original game files (copyrighted, not ours to distribute) - bring your own copy
+/Viper Racing/
+*.exe
+*.bin
+*.res
+
+# Generated
+/build/
+/analysis/
+/shots/
+*.o
+*.ppm
+*.raw
+*.wav
+
+# Local environment
+/.venv/
+__pycache__/
