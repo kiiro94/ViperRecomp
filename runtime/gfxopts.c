@@ -10,12 +10,16 @@
  * the selected entry. */
 #include "shim.h"
 
-extern int msaa_want;
+extern int msaa_want, renderer_want;
 extern char game_root[];
 
 static const int msaa_values[4] = {1, 2, 4, 8};
 static int msaa_index = 0;                       /* saved setting, index into msaa_values */
+static int renderer_index = 1;                   /* 0 CPU, 1 GPU (default; falls back to CPU without Vulkan) */
+static int renderer_shown;                       /* value the menu shows: CPU when the GPU is unavailable */
+int gpu_unavailable(void);
 static u32 g_var, g_list, g_label, g_recs;       /* guest memory for our controls */
+static u32 g_rvar, g_rlist, g_rlabel;
 static u32 page;
 
 static int index_of(int samples) { for (int i = 0; i < 4; i++) if (msaa_values[i] == samples) return i; return 0; }
@@ -25,13 +29,17 @@ static void cfg_load(void) {
     char p[1200]; cfg_path(p, sizeof p);
     FILE *f = fopen(p, "r"); if (!f) return;
     char line[256];
-    while (fgets(line, sizeof line, f)) { int v; if (sscanf(line, "msaa %d", &v) == 1) msaa_index = index_of(v); }
+    while (fgets(line, sizeof line, f)) {
+        int v; char w[16];
+        if (sscanf(line, "msaa %d", &v) == 1) msaa_index = index_of(v);
+        if (sscanf(line, "renderer %15s", w) == 1) renderer_index = !strcmp(w, "gpu");
+    }
     fclose(f);
 }
 static void cfg_save(void) {
     char p[1200]; cfg_path(p, sizeof p);
     FILE *f = fopen(p, "w"); if (!f) { fprintf(stderr, "[gfxopts] cannot write %s\n", p); return; }
-    fprintf(f, "# Settings of the recompiled build (not read by the original game)\nmsaa %d\n", msaa_values[msaa_index]);
+    fprintf(f, "# Settings of the recompiled build (not read by the original game)\nmsaa %d\nrenderer %s\n", msaa_values[msaa_index], renderer_index ? "gpu" : "cpu");
     fclose(f);
 }
 
@@ -59,6 +67,14 @@ static void gfx_post(void) {
     make_record(g_recs, 5, 0x1ed, 0x142, g_label, 0, style);
     memcpy(G + g_recs + 56, G + 0x563828, 56);
     add_records(g_recs);
+    renderer_shown = renderer_index && !gpu_unavailable();
+    W32(g_rvar, renderer_shown);                 /* Renderer: CPU / GPU, one row lower */
+    make_record(g_recs, 8, 0x1b8, 0x154, g_rlist, g_rvar, 0x15);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
+    make_record(g_recs, 5, 0x1ed, 0x156, g_rlabel, 0, style);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
     page = 0;
 }
 
@@ -70,6 +86,11 @@ void gfxopts_poll(void) {
         msaa_index = v; msaa_want = msaa_values[v];
         cfg_save();
     }
+    u32 r = R32(g_rvar);
+    if (r < 2 && (int)r != renderer_shown) {     /* only a change made in the menu is saved */
+        renderer_index = renderer_shown = r; renderer_want = r;
+        cfg_save();
+    }
 }
 
 void gfxopts_init(void) {
@@ -77,11 +98,18 @@ void gfxopts_init(void) {
     const char *e = getenv("VIPER_MSAA");        /* override for testing; not saved */
     if (e) msaa_index = index_of(atoi(e));
     msaa_want = msaa_values[msaa_index];
+    e = getenv("VIPER_RENDERER");                /* cpu | gpu, for this run only */
+    if (e) renderer_index = !strcmp(e, "gpu");
+    renderer_want = renderer_index;
 
     g_var = gh_alloc(4, 1); W32(g_var, msaa_index);
     static const char list[] = "OFF\0" "2X\0" "4X\0" "8X\0";   /* + the final empty string from the literal's NUL */
     g_list = gh_alloc(sizeof list + 1, 1); memcpy(G + g_list, list, sizeof list);
     g_label = gh_alloc(32, 1); strcpy((char *)G + g_label, "Anti-aliasing");
+    g_rvar = gh_alloc(4, 1); renderer_shown = renderer_index; W32(g_rvar, renderer_shown);
+    static const char rlist[] = "CPU\0" "GPU\0";
+    g_rlist = gh_alloc(sizeof rlist + 1, 1); memcpy(G + g_rlist, rlist, sizeof rlist);
+    g_rlabel = gh_alloc(16, 1); strcpy((char *)G + g_rlabel, "Renderer");
     g_recs = gh_alloc(2 * 56, 1);
     rt_hook(0x47d900, gfx_pre, gfx_post);
 }

@@ -46,6 +46,8 @@ struct surf {
     u32 ckey_lo, ckey_hi; int has_ckey;
     u32 *tcache; u8 *tkey; int tdirty;      /* rasterizer texture cache (ARGB8888 + colour-key mask), rebuilt when tdirty */
     void *ms;                       /* rasterizer multisample buffer (render targets with MSAA on) */
+    u32 tver;                       /* bumped whenever tcache is rebuilt */
+    void *gtex, *grt;               /* GPU backend: texture copy / render target resources */
     int is_primary, locked;
 };
 extern int dd_mode_w, dd_mode_h, dd_mode_bpp;

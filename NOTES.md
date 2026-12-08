@@ -261,3 +261,35 @@
   4x 60%->47%, 8x 82%->60%; all hold the ~62 fps cap. Single-threaded, no MSAA: ~26 ns/pixel -> ~21 ns/pixel,
   ~1.6M span pixels per frame (overdraw ~2). VIPER_PROF now also prints flushes, triangles, span pixels and
   rasterizer thread-time per frame.
+
+## GPU renderer, step 1 (2026-12-09)
+- runtime/gpu.c: SDL3 GPU API on Vulkan. raster.c still produces screen-space triangles and state snapshots; at each
+  flush the batch goes to gpu_flush() instead of the CPU bands (flush_gpu() in raster.c). Colour targets are
+  B5G6R5_UNORM (bit-identical to the guest RGB565), depth is D16 and lives only on the GPU (Viewport::Clear records
+  pending clears; partial ones are drawn as a full-screen depth-only triangle with a scissor). The touched rectangle is
+  uploaded from guest memory before drawing and read back after, so HUD/menus/Lock see the same memory as with the CPU.
+- Shaders in runtime/shaders (GLSL -> SPIR-V by glslangValidator at build time, embedded via build/gpu_shaders.h).
+  d3d.frag reproduces shade()/outpix(): integer bilinear path, keyed texels excluded, blend modes, specular, fog,
+  alpha test, and the CPU's 8-bit round + 5/6/5 truncation when not blending.
+- Setting: Options > Graphics > Renderer (CPU/GPU, gfxopts.c), saved as `renderer cpu|gpu` in recomp.cfg;
+  VIPER_RENDERER overrides. Default GPU since 2026-12-09 (menu shows CPU when Vulkan is unavailable, without saving). MSAA is ignored on the GPU path for now (step 2).
+- Lessons:
+  * The first run on the real Radeon RX 7800 XT hung the GPU ring (amdgpu reset the context; the desktop survived).
+    Since then all GPU testing uses lavapipe (VK_ICD_FILENAMES=.../lvp_icd.x86_64.json). Likely causes, all fixed:
+    near-plane-clipped vertices hundreds of thousands of pixels off-screen; texture copy offsets not aligned to the
+    texel size; clip rects/scissors not clamped to the target; texelFetch able to go out of bounds for wrapped
+    non-power-of-two textures with huge coordinates. Now: triangles are clipped to the clip rect on the CPU (every svx
+    field is screen-linear, so this is exact), every upload section is 256-byte aligned, rects are clamped, wrapc()
+    clamps, non-finite vertices are dropped, and resource creation failures fall back to the CPU renderer.
+  * lavapipe's clipper interpolates `noperspective` attributes wrongly when it has to clip: colours came out 0 on
+    road polygons crossing the screen edge (12% of race pixels differed). Colours/specular/fog are now sent
+    premultiplied by w and perspective-interpolated, then multiplied by gl_FragCoord.w in the fragment shader, which
+    is exactly screen-linear without relying on noperspective.
+  * Runs are not repeatable frame for frame (game timing), so compare tooling must work inside one run:
+    VIPER_GPU_COMPARE=1, VIPER_GPU_DUMP=worst:<dir>, VIPER_GPU_PROBE=auto|x,y.
+- Status on lavapipe: race ~1.5-2% of touched pixels differ, ~0.1% by more than one 565 step (mostly z-fighting of
+  coplanar road/grass edges with 16-bit depth). Windows build: GPU renderer works under Wine (on lavapipe).
+- Real hardware (RX 7800 XT, RADV), after the fixes: full race, no hang, no kernel messages. Compare: ~5-7% of
+  pixels differ, ~0.4% by more than one step, almost all in stacked translucent tyre smoke (the GPU's blend unit rounds
+  each layer to 565 differently from the CPU's 8-bit blend + truncation; visually identical). Frame share spent in the
+  rasterizer: CPU 31-46%, GPU 9-11% (including the per-flush readback); both hold the 62 fps cap.

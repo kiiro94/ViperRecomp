@@ -11,6 +11,7 @@ are reimplemented on top of SDL3, with a software Direct3D rasterizer.
 - Linux x86-64
 - gcc, make
 - SDL3 development headers (Fedora: `sudo dnf install SDL3-devel`; Debian/Ubuntu: `sudo apt install libsdl3-dev`)
+- glslang, to compile the GPU renderer's shaders (Fedora: `sudo dnf install glslang`; Debian/Ubuntu: `sudo apt install glslang-tools`)
 - Python 3 with `venv` (used for the build tools only, not at runtime)
 
 ## Build
@@ -84,6 +85,9 @@ The game opens in a resizable window at 2x size, with sound.
 - Gamepads: plug one in before starting, then use Options > Controls > joystick preset. Tick *Force Feedback* for rumble.
 - Anti-aliasing (MSAA): Options > Graphics > *Anti-aliasing*, OFF / 2X / 4X / 8X. This control is added by the
   recompilation; it is saved in `Viper Racing/Config/recomp.cfg`, which the original game does not read.
+- Renderer: Options > Graphics > *Renderer*, GPU (default) or CPU. GPU draws the 3D scenes with Vulkan through SDL3;
+  anti-aliasing is not implemented on it yet (the setting only applies to CPU). Without a working Vulkan driver the
+  game falls back to CPU and the menu shows CPU. Also saved in `recomp.cfg`.
 - Settings, saves and replays are written into `Viper Racing/Config`, as in the original game.
 
 ### Options (environment variables)
@@ -94,6 +98,7 @@ The game opens in a resizable window at 2x size, with sound.
 | `VIPER_NOSOUND=1` | no audio |
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
 | `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
+| `VIPER_RENDERER=cpu` / `gpu` | renderer for this run, overriding the saved setting (not saved) |
 | `VIPER_THREADS=n` | rasterizer worker threads (default: cores - 1) |
 | `VIPER_PROF=1` | print the frame rate every 100 frames |
 | `VIPER_FFLOG=1` | print force-feedback forces and rumble levels |
@@ -110,6 +115,11 @@ Options for automated runs (scripted input, screenshots, a virtual gamepad, head
 
 - Differential test of the translated code against the original instructions, run in the Unicorn emulator
   (needs `.venv/bin/pip install unicorn`; see `tests/difftest.py`).
+- `VIPER_RENDERER=gpu VIPER_GPU_COMPARE=1` draws every batch with both renderers and prints how many pixels differ.
+  `VIPER_GPU_DUMP=worst:<dir>` saves `cpu.ppm`, `gpu.ppm` and `diff.ppm` of the worst batch so far
+  (`<n>:<dir>` for batch n); add `VIPER_GPU_PROBE=auto` to list the triangles covering the most-different pixel.
+  To test without a GPU, use Mesa's software Vulkan driver:
+  `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.
 - `tools/wine_compare.sh` runs the original game under Wine inside an invisible gamescope display and compares screenshots
   with the recompiled build. Needs Wine, gamescope, ImageMagick and libXtst.
 

@@ -2,7 +2,7 @@
  * gouraud triangles into the DirectDraw render target with a 16-bit z-buffer, colour key, alpha test/blend, fog.
  * Single device assumed (the game creates one). */
 #define _GNU_SOURCE
-#include "com.h"
+#include "raster.h"
 #include <math.h>
 
 struct dev_head { struct comobj *target; };
@@ -30,7 +30,6 @@ static void mul44(float *r, const float *a, const float *b) {      /* r = a * b 
 static void rdmat(u32 p, float *m) { memcpy(m, G + p, 64); }
 
 /* ---------------- pixel formats ---------------- */
-struct pf { int rs, rb, gs, gb, bs, bb, as, ab; };        /* shift and bit count per channel */
 static void mask_info(u32 m, int *sh, int *bits) { *sh = 0; *bits = 0; if (!m) return; while (!(m & 1)) { m >>= 1; (*sh)++; } while (m & 1) { m >>= 1; (*bits)++; } }
 static struct pf pf_of(struct surf *s) { struct pf p; mask_info(s->rmask, &p.rs, &p.rb); mask_info(s->gmask, &p.gs, &p.gb); mask_info(s->bmask, &p.bs, &p.bb); mask_info(s->amask, &p.as, &p.ab); return p; }
 static inline int expand(u32 v, int bits) { if (!bits) return 255; v &= (1u << bits) - 1; return bits >= 8 ? (int)(v >> (bits - 8)) : (int)((v << (8 - bits)) | (v >> (2 * bits - 8 > 0 ? 2 * bits - 8 : 0))) & 255; }
@@ -43,7 +42,6 @@ static inline u32 pack(int r, int g, int b, const struct pf *p) {
 
 /* ---------------- vertices ---------------- */
 struct vtx { float x, y, z, w; float r, g, b, a, sr, sg, sb, fog; float u, v; };   /* clip space */
-struct svx { float x, y, z, iw; float r, g, b, a, sr, sg, sb, fog; float uw, vw; };  /* screen space, attributes / w where needed */
 
 static inline void col(u32 c, float *r, float *g, float *b, float *a) { *a = (c >> 24) / 255.f; *r = ((c >> 16) & 255) / 255.f; *g = ((c >> 8) & 255) / 255.f; *b = (c & 255) / 255.f; }
 
@@ -108,24 +106,18 @@ static void tex_prepare(struct surf *t) {
         t->tcache[y * t->w + x] = ((u32)a << 24) | (r << 16) | (g << 8) | b;
         t->tkey[y * t->w + x] = t->has_ckey && raw >= t->ckey_lo && raw <= t->ckey_hi;
     }
-    t->tdirty = 0;
+    t->tdirty = 0; t->tver++;
 }
 
 
 #include <pthread.h>
 #include <unistd.h>
-struct rstate {
-    struct surf *T, *Z; struct pf tpf; u32 *tc; u8 *tk; int tw, th, tpow2, tex_alpha, filter;
-    int zen, zw, zfunc, ablend, sbl, dbl, atest, afunc, aref, tblend, spec, fogon, wrapu, wrapv, gour, cull, is565, bp;
-    float fr, fg, fb; int clx0, cly0, clx1, cly1;
-    struct msbuf *ms;
-};
 static struct rstate cur_st;
-struct msbuf; static struct msbuf *ms_get(struct surf *t);
+static struct msbuf *ms_get(struct surf *t);
 static void capture_state(void) {
     struct rstate *S = &cur_st; memset(S, 0, sizeof *S);
     S->T = T; S->Z = Z; if (!T) return; S->tpf = tpf;
-    if (tex) { tex_prepare(tex); S->tc = tex->tcache; S->tk = tex_key ? tex->tkey : NULL; S->tw = tex->w; S->th = tex->h;
+    if (tex) { tex_prepare(tex); S->tex = tex; S->tc = tex->tcache; S->tk = tex_key ? tex->tkey : NULL; S->tw = tex->w; S->th = tex->h;
                S->tpow2 = !(tex->w & (tex->w - 1)) && !(tex->h & (tex->h - 1)); S->tex_alpha = xpf.ab != 0;
                static int fmode = -2; if (fmode == -2) { const char *e = getenv("VIPER_FILTER"); fmode = e ? atoi(e) : -1; }
                S->filter = fmode >= 0 ? fmode : (rs[0x11] != 1 && rs[0x11] != 0) || (rs[0x12] != 1 && rs[0x12] != 0 && rs[0x12] != 3); }
@@ -138,7 +130,7 @@ static void capture_state(void) {
     S->bp = T->bpp / 8; S->is565 = S->bp == 2 && tpf.rs == 11 && tpf.gb == 6 && tpf.bb == 5;
     S->clx0 = vp.x > 0 ? vp.x : 0; S->cly0 = vp.y > 0 ? vp.y : 0;
     S->clx1 = vp.x + vp.w < T->w ? vp.x + vp.w : T->w; S->cly1 = vp.y + vp.h < T->h ? vp.y + vp.h : T->h;
-    S->ms = ms_get(T);
+    S->ms = gpu_active() ? NULL : ms_get(T);         /* the GPU path does its own multisampling */
 }
 enum { AZ, AIW, AU, AV, AR, AG, AB, AA, ASR, ASG, ASB, AF, NATTR };
 
@@ -419,7 +411,6 @@ static void raster_tri_band(const struct rstate *S, const struct svx *a, const s
 
 
 /* ---------------- deferred, band-parallel rasterization ---------------- */
-struct qtri { struct svx v[3]; int st; };
 static struct qtri *tq; static size_t ntq, captq;
 static struct rstate *sq; static size_t nsq, capsq;
 static void raster_tri(const struct svx *a, const struct svx *b, const struct svx *c) {
@@ -471,11 +462,106 @@ static void apply_msaa(void) {
 }
 static double now(void);
 extern double prof_raster;
+/* ---- GPU path and CPU/GPU comparison (VIPER_GPU_COMPARE=1, VIPER_GPU_DUMP=<flush>:<dir>) ---- */
+static int gpu_cmp = -1; static long cmp_flushes, cmp_px, cmp_diff, cmp_big; static int cmp_maxd;
+static void write_ppm(const char *path, const u16 *px, int w, int h, int stride, const u16 *ref) {
+    FILE *f = fopen(path, "wb"); if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        u16 v = px[(size_t)y * stride + x]; u8 rgb[3];
+        if (ref) { u16 r = ref[(size_t)y * stride + x]; int d = abs((v >> 11) - (r >> 11)) + abs(((v >> 5) & 63) - ((r >> 5) & 63)) + abs((v & 31) - (r & 31));
+                   rgb[0] = d > 3 ? 255 : d * 60; rgb[1] = d ? 0 : ((v >> 5) & 63) << 1; rgb[2] = d > 3 ? 0 : d * 60; }
+        else { rgb[0] = (v >> 11) << 3; rgb[1] = ((v >> 5) & 63) << 2; rgb[2] = (v & 31) << 3; }
+        fwrite(rgb, 1, 3, f);
+    }
+    fclose(f);
+}
+static void cpu_bands(void);
+static int flush_gpu(void) {
+    if (!gpu_active()) return 0;
+    if (gpu_cmp < 0) gpu_cmp = getenv("VIPER_GPU_COMPARE") != NULL;
+    if (!gpu_cmp) return gpu_flush(tq, ntq, sq, nsq, NULL);
+    struct surf *Tt = sq[0].T; if (!Tt || Tt->bpp != 16) return 0;
+    int w = Tt->w, h = Tt->h; size_t n = (size_t)w * h;
+    static u16 *gb, *cb0; static size_t gcap;
+    if (gcap < n) { gcap = n; gb = realloc(gb, n * 2); cb0 = realloc(cb0, n * 2); }
+    for (int y = 0; y < h; y++) memcpy(gb + (size_t)y * w, G + Tt->data + (size_t)y * Tt->pitch, (size_t)w * 2);
+    memcpy(cb0, gb, n * 2);
+    if (!gpu_flush(tq, ntq, sq, nsq, gb)) return 0;
+    cpu_bands();                                      /* reference result into guest memory */
+    long diff = 0, big = 0, touched = 0;
+    for (int y = 0; y < h; y++) {
+        const u16 *c = (const u16 *)(G + Tt->data + (size_t)y * Tt->pitch), *g = gb + (size_t)y * w, *o = cb0 + (size_t)y * w;
+        for (int x = 0; x < w; x++) {
+            if (c[x] != o[x] || g[x] != o[x]) touched++;
+            if (c[x] == g[x]) continue;
+            diff++;
+            int d = abs((c[x] >> 11) - (g[x] >> 11)); int d2 = abs(((c[x] >> 5) & 63) - ((g[x] >> 5) & 63)); int d3 = abs((c[x] & 31) - (g[x] & 31));
+            if (d2 > d) d = d2; if (d3 > d) d = d3;
+            if (d > 1) big++; if (d > cmp_maxd) cmp_maxd = d;
+        }
+    }
+    cmp_flushes++; cmp_px += touched; cmp_diff += diff; cmp_big += big;
+    static long dump_at = -2; static char dump_dir[512];
+    static long worst = 0;
+    if (dump_at == -2) { const char *e = getenv("VIPER_GPU_DUMP"); dump_at = -1;
+        if (e && !strncmp(e, "worst:", 6)) { dump_at = -3; snprintf(dump_dir, sizeof dump_dir, "%s", e + 6); }
+        else if (e && sscanf(e, "%ld:%511s", &dump_at, dump_dir) != 2) dump_at = -1; }
+    if (cmp_flushes == dump_at || (dump_at == -3 && big > worst)) {
+        if (dump_at == -3) { worst = big; fprintf(stderr, "[gpu-compare] flush %ld: %ld px differ by more than 1 step (new worst)\n", cmp_flushes, big); }
+        const char *pe = getenv("VIPER_GPU_PROBE"); int px_, py_;
+        if (pe && !strcmp(pe, "auto")) {              /* the big-diff pixel nearest the centroid of all big diffs */
+            double sx = 0, sy = 0; long nb = 0;
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                u16 c = ((const u16 *)(G + Tt->data + (size_t)y * Tt->pitch))[x], g = gb[(size_t)y * w + x];
+                if (abs((c >> 11) - (g >> 11)) > 2 || abs(((c >> 5) & 63) - ((g >> 5) & 63)) > 4) { sx += x; sy += y; nb++; }
+            }
+            double best = 1e30; px_ = py_ = -1;
+            if (nb) for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                u16 c = ((const u16 *)(G + Tt->data + (size_t)y * Tt->pitch))[x], g = gb[(size_t)y * w + x];
+                if (!(abs((c >> 11) - (g >> 11)) > 2 || abs(((c >> 5) & 63) - ((g >> 5) & 63)) > 4)) continue;
+                double d = (x - sx / nb) * (x - sx / nb) + (y - sy / nb) * (y - sy / nb);
+                if (d < best) { best = d; px_ = x; py_ = y; }
+            }
+            static char autobuf[32]; snprintf(autobuf, sizeof autobuf, "%d,%d", px_, py_); pe = autobuf;
+            fprintf(stderr, "[probe] pixel %d,%d: cpu %04x gpu %04x before %04x\n", px_, py_, ((const u16 *)(G + Tt->data + (size_t)py_ * Tt->pitch))[px_], gb[(size_t)py_ * w + px_], cb0[(size_t)py_ * w + px_]);
+        }
+        if (pe && sscanf(pe, "%d,%d", &px_, &py_) == 2) for (size_t i = 0; i < ntq; i++) {
+            const struct svx *v = tq[i].v; const struct rstate *S = &sq[tq[i].st];
+            float x0 = fminf(v[0].x, fminf(v[1].x, v[2].x)), x1 = fmaxf(v[0].x, fmaxf(v[1].x, v[2].x)), y0 = fminf(v[0].y, fminf(v[1].y, v[2].y)), y1 = fmaxf(v[0].y, fmaxf(v[1].y, v[2].y));
+            if (px_ < x0 || px_ > x1 || py_ < y0 || py_ > y1) continue;
+            fprintf(stderr, "[probe] tri %zu st %d cull %d zen %d zw %d ablend %d tex %p clip %d,%d-%d,%d\n", i, tq[i].st, S->cull, S->zen, S->zw, S->ablend, (void *)S->tex, S->clx0, S->cly0, S->clx1, S->cly1);
+            fprintf(stderr, "    atest %d afunc %d aref %d fog %d spec %d tblend %d filter %d gour %d key %d\n", S->atest, S->afunc, S->aref, S->fogon, S->spec, S->tblend, S->filter, S->gour, S->tk != NULL);
+            for (int k = 0; k < 3; k++) fprintf(stderr, "    x %.2f y %.2f z %.5f iw %.6g u %.4f v %.4f rgba %.3f %.3f %.3f %.3f spec %.3f %.3f %.3f fog %.3f\n", v[k].x, v[k].y, v[k].z, v[k].iw, v[k].uw / v[k].iw, v[k].vw / v[k].iw, v[k].r, v[k].g, v[k].b, v[k].a, v[k].sr, v[k].sg, v[k].sb, v[k].fog);
+        }
+        static u16 *cc; cc = realloc(cc, n * 2);
+        for (int y = 0; y < h; y++) memcpy(cc + (size_t)y * w, G + Tt->data + (size_t)y * Tt->pitch, (size_t)w * 2);
+        char p[600];
+        snprintf(p, sizeof p, "%s/cpu.ppm", dump_dir); write_ppm(p, cc, w, h, w, NULL);
+        snprintf(p, sizeof p, "%s/gpu.ppm", dump_dir); write_ppm(p, gb, w, h, w, NULL);
+        snprintf(p, sizeof p, "%s/diff.ppm", dump_dir); write_ppm(p, gb, w, h, w, cc);
+        fprintf(stderr, "[gpu-compare] dumped flush %ld to %s\n", cmp_flushes, dump_dir);
+    }
+    if (cmp_flushes % 200 == 0) {
+        fprintf(stderr, "[gpu-compare] %ld flushes: %ld px touched, %ld differ (%.3f%%), %ld by more than 1 step, max %d\n",
+                cmp_flushes, cmp_px, cmp_diff, cmp_px ? 100.0 * cmp_diff / cmp_px : 0, cmp_big, cmp_maxd);
+        cmp_px = cmp_diff = cmp_big = 0; cmp_maxd = 0;
+    }
+    return 1;                                         /* guest memory holds the CPU result */
+}
+
 void raster_flush(void) {
-    if (!ntq) { apply_msaa(); return; }
+    if (!ntq) { apply_msaa(); gpu_apply_setting(); return; }
     double t_start = now();
     if (prof_on < 0) prof_on = getenv("VIPER_PROF") != NULL;
     prof_flushes++; prof_tris += ntq;
+    if (!flush_gpu()) cpu_bands();
+    ntq = 0; nsq = 0; st_fresh = 1;
+    ms_gen++;                                         /* samples reload from the surface in the next batch */
+    apply_msaa(); gpu_apply_setting();
+    prof_raster += now() - t_start;
+}
+static void cpu_bands(void) {
     nms_targets = 0;
     for (size_t i = 0; i < nsq; i++) if (sq[i].ms) {
         int k; for (k = 0; k < nms_targets && ms_targets[k] != sq[i].T; k++) {}
@@ -494,10 +580,6 @@ void raster_flush(void) {
         run_bands();
         pthread_mutex_lock(&wm); while (busy) pthread_cond_wait(&dc, &wm); pthread_mutex_unlock(&wm);
     } else run_bands();
-    ntq = 0; nsq = 0; st_fresh = 1;
-    ms_gen++;                                         /* samples reload from the surface in the next batch */
-    apply_msaa();
-    prof_raster += now() - t_start;
 }
 /* clip (near z>=0, far z<=w) then project and rasterize */
 static void lerpv(struct vtx *o, const struct vtx *a, const struct vtx *b, float t) {
@@ -611,6 +693,7 @@ COM(IDirect3DViewport2, Clear) {               /* (count, D3DRECT*, flags: 1 tar
             if ((A(3) & 2) && z) { u16 *zd = (u16 *)(G + z->data + y * z->pitch); for (int x = x0; x < x1; x++) zd[x] = 0xffff; }
         }
         if ((A(3) & 2) && t->ms) ms_clear_z(t, x0, y0, x1, y1);
+        if (A(3) & 2) gpu_clear_z(t, x0, y0, x1, y1);
     }
     return 0;
 }

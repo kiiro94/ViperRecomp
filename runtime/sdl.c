@@ -54,6 +54,7 @@ static void ensure_window(void) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError()); exit(1);
     }
     SDL_SetRenderVSync(ren, 1);
+    SDL_HideCursor();      /* the game draws its own cursor (it ran fullscreen); SDL hides ours only over this window */
     fprintf(stderr, "[sdl] window %dx%d (video driver %s)\n", dd_mode_w * scale, dd_mode_h * scale, SDL_GetCurrentVideoDriver());
 }
 
