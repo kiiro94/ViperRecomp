@@ -1,20 +1,31 @@
 # ViperRecomp
 
-A static recompilation of **Viper Racing** (MGI / Sierra, 1998) for Linux. The game's 32-bit x86 code is translated to C ahead
-of time and compiled natively. The Windows and DirectX APIs it uses (Win32, DirectDraw, Direct3D, DirectSound, DirectInput)
-are reimplemented on top of SDL3, with a software Direct3D rasterizer.
+A static recompilation of **Viper Racing** (MGI / Sierra, 1998) for Linux and Windows. The game's 32-bit x86 code is
+translated to C ahead of time and compiled natively, as a 64-bit program. The Windows and DirectX APIs it uses (Win32,
+DirectDraw, Direct3D, DirectSound, DirectInput) are reimplemented on top of SDL3, with a Vulkan renderer for the 3D
+scenes and a software renderer as fallback.
 
 **The original game files are not included.** You need your own copy of Viper Racing.
 
-## Requirements
+Both versions are built on Linux: the Windows version is cross-compiled with MinGW-w64.
+
+- Linux: [build](#linux-build), [run](#linux-run)
+- Windows: [build](#windows-build), [run](#windows-run)
+- Both: [in-game settings](#in-game-settings), [options](#options-environment-variables), [debugging](#debugging),
+  [testing](#testing), [layout](#layout)
+
+## Linux: build
+
+### Requirements
 
 - Linux x86-64
 - gcc, make
 - SDL3 development headers (Fedora: `sudo dnf install SDL3-devel`; Debian/Ubuntu: `sudo apt install libsdl3-dev`)
-- glslang, to compile the GPU renderer's shaders (Fedora: `sudo dnf install glslang`; Debian/Ubuntu: `sudo apt install glslang-tools`)
+- glslang, to compile the GPU renderer's shaders (Fedora: `sudo dnf install glslang`; Debian/Ubuntu:
+  `sudo apt install glslang-tools`)
 - Python 3 with `venv` (used for the build tools only, not at runtime)
 
-## Build
+### Steps
 
 1. Clone the repository and put your copy of the game next to the code, in a folder named exactly `Viper Racing`:
 
@@ -45,73 +56,114 @@ are reimplemented on top of SDL3, with a software Direct3D rasterizer.
    make gen
    ```
 
-5. Compile (about 10 seconds on 16 cores):
+5. Compile (about 10 seconds on 16 cores; writes `build/viper`):
 
    ```
    make -j$(nproc) OPT=-O1
    ```
 
-   `OPT` sets the optimisation level of the generated game code (the runtime is always built with `-O2`). The Makefile does
+   `OPT` sets the optimisation level of the generated game code (the runtime is always optimised). The Makefile does
    not track flag changes: after changing `OPT`, run `rm -f build/*.o` first.
 
-## Windows build
+## Linux: run
 
-The Windows version is cross-compiled from Linux with MinGW-w64. After steps 1-4 above:
+```
+build/viper "Viper Racing"
+```
+
+The argument is the game folder. The game opens in a resizable window at 2x size, with sound.
+
+- Menus use the mouse. Default driving keys are the arrow keys; Space resets the car.
+- Gamepads: plug one in before starting, then use Options > Controls > joystick preset. Tick *Force Feedback* for rumble.
+- Settings, saves and replays are written into `Viper Racing/Config`, as in the original game.
+- Messages are printed to the terminal.
+- The GPU renderer needs a Vulkan driver (Mesa's RADV, ANV or NVK, or NVIDIA's driver); without one the game uses the
+  CPU renderer.
+
+## Windows: build
+
+The Windows version is cross-compiled on Linux. Install the [Linux requirements](#requirements) and do steps 1 to 4 of
+the [Linux build](#steps) first, then:
 
 ```
 sudo dnf install mingw64-gcc mingw64-SDL3        # Fedora; other distros: a MinGW-w64 gcc and an SDL3 MinGW build
 make -j$(nproc) OPT=-O1 windows
 ```
 
-This produces `dist/ViperRecomp-win64/` (`viper.exe`, `SDL3.dll`, `README.txt`) and `dist/ViperRecomp-win64.zip`.
-The exe needs only `SDL3.dll` and standard Windows DLLs (the MinGW runtime is linked statically). If SDL3 for MinGW is
-installed somewhere else, pass `WSYS=/path/to/mingw/sysroot`.
+This produces `dist/ViperRecomp-win64/` (`viper.exe`, `SDL3.dll`, `README.txt`) and the same folder zipped as
+`dist/ViperRecomp-win64.zip`. The exe needs only `SDL3.dll` and standard Windows DLLs (the MinGW runtime is linked
+statically). If SDL3 for MinGW is installed somewhere else, pass `WSYS=/path/to/mingw/sysroot`.
 
-To use it on Windows: unzip, copy your `Viper Racing` game folder next to `viper.exe`, double-click `viper.exe`. The full
-player instructions are in [README-Windows.txt](README-Windows.txt), which ships in the zip as `README.txt`.
+Building natively on Windows (MSYS2 MinGW64 with gcc, make, python, glslang and SDL3) should work with the same commands,
+but has not been tested; the tested route is the cross-compile.
 
-Building natively on Windows (MSYS2 MinGW64 with gcc, make, python and SDL3) should work with the same commands, but has not
-been tested; the tested route is the cross-compile.
+## Windows: run
 
-## Run
+1. Copy `dist/ViperRecomp-win64.zip` to the Windows PC and unzip it anywhere.
+2. Copy your game folder next to `viper.exe`, named exactly `Viper Racing`:
 
-```
-build/viper "Viper Racing"
-```
+   ```
+   ViperRecomp-win64\
+       viper.exe
+       SDL3.dll
+       README.txt
+       Viper Racing\
+           Data\
+           Config\
+           ...
+   ```
 
-The game opens in a resizable window at 2x size, with sound.
+3. Double-click `viper.exe`. To use a game folder elsewhere, start it from a command prompt with the path:
+   `viper.exe "D:\Games\Viper Racing"`.
 
-- Menus use the mouse. Default driving keys are the arrow keys; Space resets the car.
-- Gamepads: plug one in before starting, then use Options > Controls > joystick preset. Tick *Force Feedback* for rumble.
-- Anti-aliasing (MSAA): Options > Graphics > *Anti-aliasing*, OFF / 2X / 4X / 8X. This control is added by the
-  recompilation; it is saved in `Viper Racing/Config/recomp.cfg`, which the original game does not read.
-- Renderer: Options > Graphics > *Renderer*, GPU (default) or CPU. GPU draws the 3D scenes with Vulkan through SDL3;
-  anti-aliasing is not implemented on it yet (the setting only applies to CPU). Without a working Vulkan driver the
-  game falls back to CPU and the menu shows CPU. Also saved in `recomp.cfg`.
-- Settings, saves and replays are written into `Viper Racing/Config`, as in the original game.
+- Controls, gamepads and saves work as on Linux (see [Linux: run](#linux-run)).
+- Started by double-click, messages go to `viper_log.txt` in the folder it was started from; from a command prompt
+  they are printed there.
+- The GPU renderer needs a Vulkan driver, which current drivers for AMD, NVIDIA and Intel graphics include; without
+  one the game uses the CPU renderer.
+- Windows SmartScreen may warn because the program is not signed: choose *More info* > *Run anyway*.
 
-### Options (environment variables)
+The player instructions in [README-Windows.txt](README-Windows.txt) ship in the zip as `README.txt`.
+
+## In-game settings
+
+The recompilation adds two controls to Options > Graphics. They are saved in `Viper Racing/Config/recomp.cfg`, which the
+original game does not read.
+
+- *Renderer*: GPU (default) or CPU. GPU draws the 3D scenes with Vulkan through SDL3. Without a working Vulkan driver
+  the game falls back to CPU, and the menu shows CPU.
+- *Anti-aliasing* (MSAA): OFF / 2X / 4X / 8X. Currently only applies to the CPU renderer, where higher settings need
+  more cores; 8X is meant for CPUs with 8 or more cores.
+
+## Options (environment variables)
 
 | Variable | Effect |
 |---|---|
 | `VIPER_SCALE=k` | initial window scale (default 2) |
 | `VIPER_NOSOUND=1` | no audio |
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
-| `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
 | `VIPER_RENDERER=cpu` / `gpu` | renderer for this run, overriding the saved setting (not saved) |
-| `VIPER_THREADS=n` | rasterizer worker threads (default: cores - 1) |
+| `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
+| `VIPER_THREADS=n` | CPU renderer worker threads (default: cores - 1) |
 | `VIPER_PROF=1` | print the frame rate every 100 frames |
 | `VIPER_FFLOG=1` | print force-feedback forces and rumble levels |
+
+On Linux, put them before the command: `VIPER_SCALE=1 build/viper "Viper Racing"`. On Windows, set them in a command
+prompt first (`set VIPER_SCALE=1`), then start `viper.exe` from the same prompt.
 
 Options for automated runs (scripted input, screenshots, a virtual gamepad, headless mode) are described in `NOTES.md`.
 
 ## Debugging
 
-- `make dbg` builds `build/viper_dbg`, which dumps the last executed guest instructions when it hits a fatal error.
-- `build/viper "Viper Racing" -t` traces every Windows API and COM call.
+- `-t` after the game folder traces every Windows API and COM call: `build/viper "Viper Racing" -t`, or
+  `viper.exe "Viper Racing" -t` on Windows.
+- `make dbg` builds `build/viper_dbg` (Linux only), which dumps the last executed guest instructions when it hits a
+  fatal error.
 - The game's own logs are `Viper Racing/log.log` and `Viper Racing/except.log`.
 
 ## Testing
+
+These run on Linux.
 
 - Differential test of the translated code against the original instructions, run in the Unicorn emulator
   (needs `.venv/bin/pip install unicorn`; see `tests/difftest.py`).
@@ -129,7 +181,9 @@ Options for automated runs (scripted input, screenshots, a virtual gamepad, head
 |---|---|
 | `tools/disasm.py` | disassembler: functions, jump tables, cross-references, into a SQLite database |
 | `tools/lift.py` | x86 to C translator |
-| `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, rasterizer, audio, input, SDL front end |
+| `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, renderers, audio, input, SDL front end |
+| `runtime/gpu.c`, `runtime/shaders/` | Vulkan renderer (SDL3 GPU API) and its shaders |
 | `runtime/plat.c` | the only Linux/Windows-specific code: guest memory reservation, fibers/ucontext, paths, timing |
 | `tests/` | differential tests |
+| `README-Windows.txt` | player instructions shipped in the Windows zip |
 | `NOTES.md` | detailed design notes and findings, in the order they were made |
