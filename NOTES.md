@@ -230,3 +230,34 @@
 - Verified under Wine 11 (headless gamescope): the zip layout with no arguments boots, reaches a race at 60 fps and exits
   cleanly; race screenshot matches the Linux build. Not verified on real Windows; audio and gamepad untested there.
 - Linux regression after the port: main menu pixel-identical, race, threads and file views OK.
+
+## MSAA + settings injected into the game's Options page (2026-12-08)
+- rt_hook(addr, pre, post) in rt.c: host code around a guest function reached through dispatch() (indirect/vtable calls
+  only; direct calls in lifted code bypass it).
+- Options > Graphics is built by 0x47d900 (thiscall, ecx = page, vtable 0x4cb788): it fills 56-byte control records with
+  the constructor 0x408f30 (thiscall on the record, 14 stdcall args: 0 type [5 text, 8 cycler, 0xb checkbox, 0xc radio],
+  2 x, 3 y, 6 text char* / cycler list, 8 &var, 9 style [cycler 0x15, checkbox 7, text 0xb/0xc]), ends the array with
+  the terminator record at 0x563828 and passes it to 0x4790c0 (thiscall page, array). Cycler lists are packed
+  multi-strings "OFF\0LOW\0HI\0\0" (built by 0x475db0 from localized strings); the variable is a u32 index.
+  The page's label objects are C++ statics (ctor 0x418f70 with the "GraphicsOptions:..." key; +4 = translated text).
+  There is an unused GraphicsOptions:Fog string; no Fog control is built.
+- runtime/gfxopts.c hooks 0x47d900 and adds an "Anti-aliasing" cycler (OFF/2X/4X/8X) + label below Reflections
+  (0x1b8,0x140 / 0x1ed,0x142). gfxopts_poll() (every present) watches the variable, sets msaa_want and saves
+  Config/recomp.cfg ("msaa N"). VIPER_MSAA overrides for one run without saving.
+  Pitfall found: the variable must be initialised to the saved index before the first poll, or the first frame reads 0
+  and switches MSAA off (and saves "off").
+- raster.c MSAA: host-side buffer per 16-bit render target with n colour + n depth samples (u16) per pixel, standard
+  D3D sample positions. Coverage and depth per sample, shading once per pixel at the centre. A pixel's colour samples
+  are loaded from the guest surface on first touch in a batch (pgen[] == ms_gen), and touched pixels are averaged back
+  into the surface per band at raster_flush, so 2D drawing (Blt, Lock, HUD) never sees the sample buffer. Depth samples
+  persist; Viewport::Clear(Z) clears them; switching modes writes sample 0 back to the guest z-buffer.
+  Mode changes are applied only between batches (apply_msaa at the end of raster_flush).
+  VIPER_MSAA_DEBUG=1 starts samples as magenta instead of the surface pixel: any magenta in a race = a crack (none found
+  at 4x/8x).
+- Speed work done at the same time (all modes): integer bilinear fast path (two channels per 32-bit lerp, 8-bit
+  weights, rounded; float path kept for colour-keyed texels), raster.c at -O3 -fno-math-errno, MSAA interior fast path,
+  per-sample depth offsets, branch-free depth tests.
+  Race at 1024x768, 16 threads, VIPER_PROF share of frame time in the rasterizer: off 39%->32%, 2x 50%->40%,
+  4x 60%->47%, 8x 82%->60%; all hold the ~62 fps cap. Single-threaded, no MSAA: ~26 ns/pixel -> ~21 ns/pixel,
+  ~1.6M span pixels per frame (overdraw ~2). VIPER_PROF now also prints flushes, triangles, span pixels and
+  rasterizer thread-time per frame.

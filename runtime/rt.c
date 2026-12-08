@@ -34,7 +34,18 @@ void import_dispatch(unsigned idx);
 __attribute__((weak)) void import_dispatch(unsigned idx) { fprintf(stderr, "import %u called but no shim layer linked\n", idx); exit(72); }
 #endif
 
+/* hooks: host code run before/after a guest function reached through dispatch() (indirect calls, vtables) */
+#define MAXHOOK 16
+static struct { u32 a; void (*pre)(void); void (*post)(void); } hooks[MAXHOOK]; static int nhooks;
+void rt_hook(u32 a, void (*pre)(void), void (*post)(void)) { if (nhooks < MAXHOOK) { hooks[nhooks].a = a; hooks[nhooks].pre = pre; hooks[nhooks++].post = post; } }
 void dispatch(u32 t) {
+    for (int i = 0; i < nhooks; i++) if (hooks[i].a == t) {
+        u32 h = hooks[i].a; void (*post)(void) = hooks[i].post;
+        if (hooks[i].pre) hooks[i].pre();
+        hooks[i].a = 0; dispatch(t); hooks[i].a = h;          /* run the original */
+        if (post) post();
+        return;
+    }
     unsigned lo = 0, hi = gen_tab_n;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;

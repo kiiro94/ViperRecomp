@@ -42,6 +42,7 @@ int main(int argc, char **argv) {
     W32(FS_BASE + 0x18, FS_BASE); W32(FS_BASE + 0x30, FS_BASE + 0x1000);
     shim_precreate_named("MGI Viper Racing 1998 Canary");   /* the launcher normally creates this */
     bind_imports(0x400000);
+    extern void gfxopts_init(void); gfxopts_init();
     if (trace_imports) list_unimplemented();
 
     u32 entry = 0x400000 + R32(0x400000 + R32(0x400000 + 0x3c) + 24 + 16);

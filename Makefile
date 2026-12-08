@@ -8,7 +8,7 @@ EXE     := Viper Racing/Data/race.bin
 B       := build
 CFLAGS  := $(OPT) -w -I$(B) -g
 RTOPT   ?= -O2
-RT      := plat.c rt.c shim.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c com.c sdl.c threads.c main.c
+RT      := plat.c rt.c shim.c gfxopts.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c com.c sdl.c threads.c main.c
 
 GENSRC  := $(wildcard $(B)/gen_0*.c)
 OBJS    := $(GENSRC:.c=.o) $(B)/gen_tab.o $(patsubst %.c,$(B)/%.o,$(RT))
@@ -20,6 +20,9 @@ $(B)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
 	gcc $(CFLAGS) -c $< -o $@
 $(B)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h
 	gcc $(CFLAGS) $(RTOPT) -I runtime -c $< -o $@
+# the rasterizer's pixel loops: vectorization, inline floorf/ceilf (no errno); valid on any x86-64
+RASTOPT := -O3 -fno-math-errno
+$(B)/raster.o: RTOPT += $(RASTOPT)
 gen:
 	$(PY) tools/lift.py "$(EXE)" analysis/race.db --all $(B)/
 	cp runtime/rt.h runtime/shim.h $(B)/
@@ -47,6 +50,7 @@ $(WB)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
 	@mkdir -p $(WB); $(WCC) $(WCFLAGS) -c $< -o $@
 $(WB)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/plat.h
 	@mkdir -p $(WB); $(WCC) $(WCFLAGS) $(RTOPT) -I runtime -c $< -o $@
+$(WB)/raster.o: RTOPT += $(RASTOPT)
 $(WB)/viper.exe: $(WOBJS)
 	$(WCC) -o $@ $^ -mwindows -static-libgcc -Wl,--stack,16777216 -lSDL3 -Wl,-Bstatic -lpthread -Wl,-Bdynamic
 windows: $(WB)/viper.exe

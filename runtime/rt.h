@@ -94,3 +94,5 @@ extern void rt_trace(u32 a);
 
 extern int rt_call(u32 fn);
 extern const char *rt_err; extern u32 rt_err_addr;
+
+void rt_hook(u32 guest_fn, void (*pre)(void), void (*post)(void));   /* only for functions reached via dispatch() */

@@ -118,8 +118,10 @@ struct rstate {
     struct surf *T, *Z; struct pf tpf; u32 *tc; u8 *tk; int tw, th, tpow2, tex_alpha, filter;
     int zen, zw, zfunc, ablend, sbl, dbl, atest, afunc, aref, tblend, spec, fogon, wrapu, wrapv, gour, cull, is565, bp;
     float fr, fg, fb; int clx0, cly0, clx1, cly1;
+    struct msbuf *ms;
 };
 static struct rstate cur_st;
+struct msbuf; static struct msbuf *ms_get(struct surf *t);
 static void capture_state(void) {
     struct rstate *S = &cur_st; memset(S, 0, sizeof *S);
     S->T = T; S->Z = Z; if (!T) return; S->tpf = tpf;
@@ -136,10 +138,153 @@ static void capture_state(void) {
     S->bp = T->bpp / 8; S->is565 = S->bp == 2 && tpf.rs == 11 && tpf.gb == 6 && tpf.bb == 5;
     S->clx0 = vp.x > 0 ? vp.x : 0; S->cly0 = vp.y > 0 ? vp.y : 0;
     S->clx1 = vp.x + vp.w < T->w ? vp.x + vp.w : T->w; S->cly1 = vp.y + vp.h < T->h ? vp.y + vp.h : T->h;
+    S->ms = ms_get(T);
 }
 enum { AZ, AIW, AU, AV, AR, AG, AB, AA, ASR, ASG, ASB, AF, NATTR };
+
+/* ---- per-pixel shading, shared by the plain and the multisampled paths ---- */
+#define WRAPX(tx) (S->tpow2 && S->wrapu ? (tx) & (S->tw - 1) : S->wrapu ? (((tx) % S->tw) + S->tw) % S->tw : (tx) < 0 ? 0 : (tx) >= S->tw ? S->tw - 1 : (tx))
+#define WRAPY(ty) (S->tpow2 && S->wrapv ? (ty) & (S->th - 1) : S->wrapv ? (((ty) % S->th) + S->th) % S->th : (ty) < 0 ? 0 : (ty) >= S->th ? S->th - 1 : (ty))
+/* colour of the fragment with attributes `at`; 0 = discarded (colour key, alpha test) */
+static inline __attribute__((always_inline)) int shade(const struct rstate *S, const float *at, float *o) {
+    float r = at[AR], g = at[AG], bb = at[AB], al = at[AA];
+    const u32 *tc = S->tc; const u8 *tk = S->tk; int tw = S->tw, th = S->th;
+    if (tc) {
+        float ww = 1.f / at[AIW];
+        float ftr, ftg, ftb, fta;
+        if (S->filter) {
+            float fu = at[AU] * ww * tw - 0.5f, fv = at[AV] * ww * th - 0.5f;
+            int ix = ffloor(fu), iy = ffloor(fv); float dx = fu - ix, dy = fv - iy;
+            int x0 = WRAPX(ix), x1 = WRAPX(ix + 1), y0 = WRAPY(iy), y1 = WRAPY(iy + 1);
+            int idx[4] = {y0 * tw + x0, y0 * tw + x1, y1 * tw + x0, y1 * tw + x1};
+            if (!tk || !(tk[idx[0]] | tk[idx[1]] | tk[idx[2]] | tk[idx[3]])) {
+                /* integer path: two 8-bit channels per 32-bit lerp (0x00FF00FF lanes), 8-bit weights */
+                u32 wx = (u32)(dx * 256.f), wy = (u32)(dy * 256.f);
+                u32 t0 = tc[idx[0]], t1 = tc[idx[1]], t2 = tc[idx[2]], t3 = tc[idx[3]];
+#define LERP2(a, b, w) ((((a) * (256 - (w)) + (b) * (w) + 0x00800080u) >> 8) & 0x00FF00FFu)   /* a, b: 0x00XX00YY lanes, rounded */
+                u32 rb = LERP2(LERP2(t0 & 0x00FF00FFu, t1 & 0x00FF00FFu, wx), LERP2(t2 & 0x00FF00FFu, t3 & 0x00FF00FFu, wx), wy);
+                u32 gaf = LERP2(LERP2(t0 >> 8 & 0x00FF00FFu, t1 >> 8 & 0x00FF00FFu, wx), LERP2(t2 >> 8 & 0x00FF00FFu, t3 >> 8 & 0x00FF00FFu, wx), wy);
+#undef LERP2
+                const float k = 1 / 255.f;
+                ftr = ((rb >> 16) & 255) * k; ftb = (rb & 255) * k; ftg = (gaf & 255) * k; fta = ((gaf >> 16) & 255) * k;
+                goto filtered;
+            }
+            float wt[4] = {(1 - dx) * (1 - dy), dx * (1 - dy), (1 - dx) * dy, dx * dy};
+            float sr2 = 0, sg2 = 0, sb2 = 0, sa2 = 0, sw = 0;
+            for (int k = 0; k < 4; k++) {
+                if (tk && tk[idx[k]]) continue;                   /* keyed texels drop out of the filter */
+                u32 t = tc[idx[k]]; float w = wt[k];
+                sr2 += ((t >> 16) & 255) * w; sg2 += ((t >> 8) & 255) * w; sb2 += (t & 255) * w; sa2 += (t >> 24) * w; sw += w;
+            }
+            if (sw < 0.5f) return 0;                              /* mostly transparent here: discard like the key */
+            float inv = 1.f / (255.f * sw);
+            ftr = sr2 * inv; ftg = sg2 * inv; ftb = sb2 * inv; fta = sa2 * inv;
+        filtered:;
+        } else {
+            int tx = ffloor(at[AU] * ww * tw), ty = ffloor(at[AV] * ww * th);
+            tx = WRAPX(tx); ty = WRAPY(ty);
+            int ti = ty * tw + tx;
+            if (tk && tk[ti]) return 0;
+            u32 t = tc[ti];
+            ftr = ((t >> 16) & 255) * (1 / 255.f); ftg = ((t >> 8) & 255) * (1 / 255.f); ftb = (t & 255) * (1 / 255.f); fta = (t >> 24) * (1 / 255.f);
+        }
+        switch (S->tblend) {
+        case 1: r = ftr; g = ftg; bb = ftb; al = fta; break;                           /* DECAL */
+        case 3: case 6: r = ftr; g = ftg; bb = ftb; if (S->tex_alpha) al = fta; break; /* DECALALPHA / COPY */
+        case 2: r *= ftr; g *= ftg; bb *= ftb; if (S->tex_alpha) al = fta; break;      /* MODULATE */
+        default: r *= ftr; g *= ftg; bb *= ftb; al *= fta; break;                      /* MODULATEALPHA */
+        }
+    }
+    if (S->spec) { r += at[ASR]; g += at[ASG]; bb += at[ASB]; }
+    if (S->fogon) { float f = at[AF]; f = f < 0 ? 0 : f > 1 ? 1 : f; r = r * f + S->fr * (1 - f); g = g * f + S->fg * (1 - f); bb = bb * f + S->fb * (1 - f); }
+    if (S->atest && !cmp(S->afunc, clamp255(al), S->aref)) return 0;
+    o[0] = r; o[1] = g; o[2] = bb; o[3] = al < 0 ? 0 : al > 1 ? 1 : al;
+    return 1;
+}
+/* final pixel value for colour c over the current pixel value old */
+static inline __attribute__((always_inline)) u32 outpix(const struct rstate *S, const float *c, u32 old) {
+    float r = c[0], g = c[1], bb = c[2], al = c[3];
+    if (S->ablend) {
+        int orr, og, ob, oa; unpack(old, &S->tpf, &orr, &og, &ob, &oa);
+        float sc[3] = {r, g, bb}, dc[3] = {orr / 255.f, og / 255.f, ob / 255.f}, da = oa / 255.f, out[3];
+        for (int k = 0; k < 3; k++) out[k] = sc[k] * factor(S->sbl, al, da, sc, dc, k) + dc[k] * factor(S->dbl, al, da, sc, dc, k);
+        r = out[0]; g = out[1]; bb = out[2];
+    }
+    int ir = clamp255(r), ig = clamp255(g), ib = clamp255(bb);
+    if (S->is565) return ((ir >> 3) << 11) | ((ig >> 2) << 5) | (ib >> 3);
+    return pack(ir, ig, ib, &S->tpf);
+}
+
+/* ---- multisampling (MSAA): coverage and depth per sample, shading once per pixel at its centre ----
+ * Each 16-bit render target with MSAA on gets a host-side buffer of n colour + n depth samples per pixel. A pixel's colour
+ * samples are loaded from the guest surface the first time a batch touches it (the game may have drawn there in 2D) and
+ * averaged back into the surface when the batch is flushed, before the game can look at the surface. */
+static int msaa_samples = 1;                           /* active sample count: 1 (off), 2, 4, 8 */
+int msaa_want = 1;                                     /* requested by the settings; applied between batches */
+struct msbuf { int w, h, n; u16 *c, *z; u32 *pgen; };
+static u32 ms_gen = 1; static int ms_dbg;
+static const float ms_pos[4][8][2] = {                 /* standard D3D sample positions, 1/16 pixel units from the centre */
+    {{0, 0}},
+    {{4, 4}, {-4, -4}},
+    {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}},
+    {{1, -3}, {-1, 3}, {5, 1}, {-3, -5}, {-5, 5}, {-7, -1}, {3, 7}, {7, -7}},
+};
+static int ms_log2(int n) { return n >= 8 ? 3 : n >= 4 ? 2 : n >= 2 ? 1 : 0; }
+static void ms_free(struct surf *t) {
+    struct msbuf *m = t->ms; if (!m) return;
+    struct surf *z = t->zbuf ? t->zbuf->priv : NULL;         /* hand depth back to the guest z-buffer (sample 0) */
+    if (z && z->w >= m->w && z->h >= m->h) for (int y = 0; y < m->h; y++) { u16 *zr = (u16 *)(G + z->data + y * z->pitch); for (int x = 0; x < m->w; x++) zr[x] = m->z[((size_t)y * m->w + x) * m->n]; }
+    free(m->c); free(m->z); free(m->pgen); free(m); t->ms = NULL;
+}
+static struct msbuf *ms_get(struct surf *t) {
+    struct msbuf *m = t->ms;
+    if (msaa_samples < 2 || t->bpp != 16) { if (m) ms_free(t); return NULL; }
+    if (m && (m->n != msaa_samples || m->w != t->w || m->h != t->h)) { ms_free(t); m = NULL; }
+    if (m) return m;
+    m = calloc(1, sizeof *m); m->w = t->w; m->h = t->h; m->n = msaa_samples;
+    size_t np = (size_t)t->w * t->h;
+    m->c = malloc(np * m->n * 2); m->z = malloc(np * m->n * 2); m->pgen = calloc(np, 4);
+    struct surf *z = t->zbuf ? t->zbuf->priv : NULL;          /* start from the guest depth */
+    for (int y = 0; y < t->h; y++) for (int x = 0; x < t->w; x++) {
+        u16 zv = (z && x < z->w && y < z->h) ? ((u16 *)(G + z->data + y * z->pitch))[x] : 0xffff;
+        for (int s = 0; s < m->n; s++) m->z[((size_t)y * t->w + x) * m->n + s] = zv;
+    }
+    t->ms = m;
+    fprintf(stderr, "[raster] %dx multisample buffer for %dx%d target\n", m->n, t->w, t->h);
+    return m;
+}
+static void ms_resolve_rows(struct surf *t, int y0, int y1) {
+    struct msbuf *m = t->ms; if (!m) return;
+    if (y1 > m->h) y1 = m->h;
+    struct pf p = pf_of(t); int n = m->n, sh = ms_log2(n), is565 = p.rs == 11 && p.gb == 6 && p.bb == 5;
+    for (int y = y0; y < y1; y++) {
+        u16 *row = (u16 *)(G + t->data + y * t->pitch); const u32 *pg = m->pgen + (size_t)y * m->w;
+        for (int x = 0; x < m->w; x++) {
+            if (pg[x] != ms_gen) continue;
+            const u16 *c = m->c + ((size_t)y * m->w + x) * n;
+            int sr = 0, sg = 0, sb = 0, same = 1;
+            for (int s = 0; s < n; s++) same &= c[s] == c[0];
+            if (same) { row[x] = c[0]; continue; }
+            if (is565) {
+                for (int s = 0; s < n; s++) { sr += c[s] >> 11; sg += (c[s] >> 5) & 63; sb += c[s] & 31; }
+                int hr = n >> 1;
+                row[x] = (u16)((((sr + hr) >> sh) << 11) | (((sg + hr) >> sh) << 5) | ((sb + hr) >> sh));
+            } else {
+                for (int s = 0; s < n; s++) { int r, g, b, a; unpack(c[s], &p, &r, &g, &b, &a); sr += r; sg += g; sb += b; }
+                row[x] = (u16)pack((sr + n / 2) >> sh, (sg + n / 2) >> sh, (sb + n / 2) >> sh, &p);
+            }
+        }
+    }
+}
+/* depth clear of a multisampled target (Viewport::Clear) */
+static void ms_clear_z(struct surf *t, int x0, int y0, int x1, int y1) {
+    struct msbuf *m = t->ms; if (!m) return;
+    for (int y = y0; y < y1 && y < m->h; y++) { u16 *z = m->z + ((size_t)y * m->w + x0) * m->n; for (int i = 0; i < (x1 - x0) * m->n; i++) z[i] = 0xffff; }
+}
+
+static int prof_on = -1; static long prof_px;
 static void raster_tri_band(const struct rstate *S, const struct svx *a, const struct svx *b, const struct svx *c, int yb, int ye) {
-    struct surf *T = S->T, *Z = S->Z; const struct pf tpf = S->tpf;
+    struct surf *T = S->T, *Z = S->Z;
     float area = (b->x - a->x) * (c->y - a->y) - (b->y - a->y) * (c->x - a->x);
     if (area == 0 || !isfinite(area)) return;
     int cull = S->cull;                              /* 1 none, 2 CW, 3 CCW (screen y points down) */
@@ -155,39 +300,103 @@ static void raster_tri_band(const struct rstate *S, const struct svx *a, const s
     float e0k = (b->x * c->y - b->y * c->x) * inv, e0x = (b->y - c->y) * inv, e0y = (c->x - b->x) * inv;
     float e1k = (c->x * a->y - c->y * a->x) * inv, e1x = (c->y - a->y) * inv, e1y = (a->x - c->x) * inv;
     float e2k = 1 - e0k - e1k, e2x = -e0x - e1x, e2y = -e0y - e1y;
-    /* attribute planes */
-    const float *pa = &a->x + 2, *pb = &b->x + 2, *pc = &c->x + 2;   /* z, iw, r.. -> reorder below */
     float va[NATTR] = {a->z, a->iw, a->uw, a->vw, a->r, a->g, a->b, a->a, a->sr, a->sg, a->sb, a->fog};
     float vb[NATTR] = {b->z, b->iw, b->uw, b->vw, b->r, b->g, b->b, b->a, b->sr, b->sg, b->sb, b->fog};
     float vc[NATTR] = {c->z, c->iw, c->uw, c->vw, c->r, c->g, c->b, c->a, c->sr, c->sg, c->sb, c->fog};
-    (void)pa; (void)pb; (void)pc;
-    int gour = S->gour;
-    if (!gour) for (int i = AR; i < NATTR; i++) vb[i] = vc[i] = va[i];   /* flat: first vertex */
+    if (!S->gour) for (int i = AR; i < NATTR; i++) vb[i] = vc[i] = va[i];   /* flat: first vertex */
     float ak[NATTR], ax[NATTR], ay[NATTR];
     for (int i = 0; i < NATTR; i++) {
         float d0 = va[i] - vc[i], d1 = vb[i] - vc[i];
         ak[i] = vc[i] + e0k * d0 + e1k * d1; ax[i] = e0x * d0 + e1x * d1; ay[i] = e0y * d0 + e1y * d1;
     }
-    int zen = S->zen, zw = S->zw, zfunc = S->zfunc, ablend = S->ablend, sbl = S->sbl, dbl = S->dbl, atest = S->atest, afunc = S->afunc, aref = S->aref;
-    int tblend = S->tblend, spec = S->spec, fogon = S->fogon, wrapu = S->wrapu, wrapv = S->wrapv, bp = S->bp, is565 = S->is565;
-    float fr = S->fr, fg = S->fg, fb = S->fb;
-    u32 *tc = S->tc; u8 *tk = S->tk; int tw = S->tw, th = S->th, tpow2 = S->tpow2, tex_alpha = S->tex_alpha, filter = S->filter;
+    int zen = S->zen, zw = S->zw, zfunc = S->zfunc, bp = S->bp;
     const float eps = 1e-5f;
+    float ek0[3] = {e0k + eps, e1k + eps, e2k + eps}, ey[3] = {e0y, e1y, e2y}, ex[3] = {e0x, e1x, e2x};
+    struct msbuf *M = S->ms;
+    if (M) {
+        /* ---- multisampled ---- */
+        int n = M->n; const float (*pos)[2] = ms_pos[ms_log2(n)];
+        float so[8][2], dz[8]; unsigned full = (1u << n) - 1;
+        for (int s = 0; s < n; s++) { so[s][0] = pos[s][0] / 16.f; so[s][1] = pos[s][1] / 16.f; dz[s] = ax[AZ] * so[s][0] + ay[AZ] * so[s][1]; }
+        u32 gen_now = ms_gen;
+        /* rows a sample can reach: widen the vertical range by the largest offset */
+        int my0 = ffloor(fminy - 0.5f), my1 = (int)ceilf(fmaxy + 0.5f);
+        if (my0 < cly0) my0 = cly0; if (my1 > cly1) my1 = cly1;
+        for (int y = my0; y < my1; y++) {
+            int sx0[8], sx1[8], x0 = clx1, x1 = clx0 - 1, xi0 = clx0, xi1 = clx1 - 1;   /* union / intersection of the sample spans */
+            for (int s = 0; s < n; s++) {               /* covered pixel range of each sample */
+                float py = y + 0.5f + so[s][1], xl = (float)clx0, xr = (float)clx1 - 1; int empty = 0;
+                for (int i = 0; i < 3; i++) {
+                    float k = ek0[i] + ey[i] * py;
+                    if (ex[i] > 0) { float t = -k / ex[i] - 0.5f - so[s][0]; if (t > xl) xl = t; }
+                    else if (ex[i] < 0) { float t = -k / ex[i] - 0.5f - so[s][0]; if (t < xr) xr = t; }
+                    else if (k < 0) { empty = 1; break; }
+                }
+                if (empty) { sx0[s] = 1; sx1[s] = 0; continue; }
+                sx0[s] = (int)ceilf(xl); sx1[s] = ffloor(xr);
+                if (sx0[s] < clx0) sx0[s] = clx0; if (sx1[s] > clx1 - 1) sx1[s] = clx1 - 1;
+                if (sx0[s] <= sx1[s]) { if (sx0[s] < x0) x0 = sx0[s]; if (sx1[s] > x1) x1 = sx1[s]; }
+                if (sx0[s] > xi0) xi0 = sx0[s]; if (sx1[s] < xi1) xi1 = sx1[s];
+            }
+            if (x0 > x1) continue;
+            if (prof_on > 0) __atomic_fetch_add(&prof_px, x1 - x0 + 1, __ATOMIC_RELAXED);
+            float py = y + 0.5f, at[NATTR];
+            for (int i = 0; i < NATTR; i++) at[i] = ak[i] + ax[i] * (x0 + 0.5f) + ay[i] * py;
+            u16 *grow = (u16 *)(G + T->data + y * T->pitch);
+            size_t pbase = (size_t)y * M->w;
+            for (int x = x0; x <= x1; x++, ({ for (int i = 0; i < NATTR; i++) at[i] += ax[i]; })) {
+                unsigned cov;
+                if (x >= xi0 && x <= xi1) cov = full;   /* interior: every sample inside */
+                else { cov = 0; for (int s = 0; s < n; s++) cov |= (unsigned)(x >= sx0[s] && x <= sx1[s]) << s; if (!cov) continue; }
+                u16 *cs = M->c + (pbase + x) * n, *zs = M->z + (pbase + x) * n;
+                u32 zv[8];
+                if (Z) {
+                    for (int s = 0; s < n; s++) { float z = at[AZ] + dz[s]; z = z < 0 ? 0 : z > 1 ? 1 : z; zv[s] = (u32)(z * 65535.f); }
+                    if (zen) {
+                        unsigned pass = 0;
+                        switch (zfunc) {                  /* branch-free per sample; the common LESS / LESSEQUAL first */
+                        case 2: for (int s = 0; s < n; s++) pass |= (unsigned)(zv[s] < zs[s]) << s; break;
+                        case 4: for (int s = 0; s < n; s++) pass |= (unsigned)(zv[s] <= zs[s]) << s; break;
+                        default: for (int s = 0; s < n; s++) pass |= (unsigned)depth_test(zfunc, zv[s], zs[s]) << s; break;
+                        }
+                        cov &= pass;
+                        if (!cov) continue;
+                    }
+                }
+                float col[4];
+                if (!shade(S, at, col)) continue;
+                if (M->pgen[pbase + x] != gen_now) {     /* first touch in this batch: samples start as the surface pixel */
+                    u16 g0 = ms_dbg ? 0xF81F : grow[x]; for (int s = 0; s < n; s++) cs[s] = g0;
+                    M->pgen[pbase + x] = gen_now;
+                }
+                if (S->ablend) { for (int s = 0; s < n; s++) if (cov >> s & 1) cs[s] = (u16)outpix(S, col, cs[s]); }
+                else if (cov == full) { u16 v = (u16)outpix(S, col, 0); for (int s = 0; s < n; s++) cs[s] = v; }
+                else { u16 v = (u16)outpix(S, col, 0); for (int s = 0; s < n; s++) if (cov >> s & 1) cs[s] = v; }
+                if (zw && Z) {
+                    if (cov == full) for (int s = 0; s < n; s++) zs[s] = (u16)zv[s];
+                    else for (int s = 0; s < n; s++) if (cov >> s & 1) zs[s] = (u16)zv[s];
+                }
+            }
+        }
+        return;
+    }
+    /* ---- one sample per pixel ---- */
     for (int y = miny; y < maxy; y++) {
         float py = y + 0.5f;
         /* span: intersect the three half-planes along this row */
         float xl = (float)clx0, xr = (float)clx1 - 1;
-        float ek[3] = {e0k + e0y * py + eps, e1k + e1y * py + eps, e2k + e2y * py + eps}, ex[3] = {e0x, e1x, e2x};
         int empty = 0;
         for (int i = 0; i < 3; i++) {
-            if (ex[i] > 0) { float t = -ek[i] / ex[i] - 0.5f; if (t > xl) xl = t; }
-            else if (ex[i] < 0) { float t = -ek[i] / ex[i] - 0.5f; if (t < xr) xr = t; }
-            else if (ek[i] < 0) { empty = 1; break; }
+            float k = ek0[i] + ey[i] * py;
+            if (ex[i] > 0) { float t = -k / ex[i] - 0.5f; if (t > xl) xl = t; }
+            else if (ex[i] < 0) { float t = -k / ex[i] - 0.5f; if (t < xr) xr = t; }
+            else if (k < 0) { empty = 1; break; }
         }
         if (empty) continue;
         int x0 = (int)ceilf(xl), x1 = ffloor(xr);
         if (x0 < clx0) x0 = clx0; if (x1 > clx1 - 1) x1 = clx1 - 1;
         if (x0 > x1) continue;
+        if (prof_on > 0) __atomic_fetch_add(&prof_px, x1 - x0 + 1, __ATOMIC_RELAXED);
         float at[NATTR];
         for (int i = 0; i < NATTR; i++) at[i] = ak[i] + ax[i] * (x0 + 0.5f) + ay[i] * py;
         u8 *row = G + T->data + y * T->pitch;
@@ -198,57 +407,11 @@ static void raster_tri_band(const struct rstate *S, const struct svx *a, const s
                 float z = at[AZ]; z = z < 0 ? 0 : z > 1 ? 1 : z; zv = (u32)(z * 65535.f);
                 if (zen && !depth_test(zfunc, zv, zrow[x])) continue;
             }
-            float r = at[AR], g = at[AG], bb = at[AB], al = at[AA];
-            if (tc) {
-                float ww = 1.f / at[AIW];
-                float ftr, ftg, ftb, fta;
-#define WRAPX(tx) (tpow2 && wrapu ? (tx) & (tw - 1) : wrapu ? (((tx) % tw) + tw) % tw : (tx) < 0 ? 0 : (tx) >= tw ? tw - 1 : (tx))
-#define WRAPY(ty) (tpow2 && wrapv ? (ty) & (th - 1) : wrapv ? (((ty) % th) + th) % th : (ty) < 0 ? 0 : (ty) >= th ? th - 1 : (ty))
-                if (filter) {
-                    float fu = at[AU] * ww * tw - 0.5f, fv = at[AV] * ww * th - 0.5f;
-                    int ix = ffloor(fu), iy = ffloor(fv); float dx = fu - ix, dy = fv - iy;
-                    int x0 = WRAPX(ix), x1 = WRAPX(ix + 1), y0 = WRAPY(iy), y1 = WRAPY(iy + 1);
-                    int idx[4] = {y0 * tw + x0, y0 * tw + x1, y1 * tw + x0, y1 * tw + x1};
-                    float wt[4] = {(1 - dx) * (1 - dy), dx * (1 - dy), (1 - dx) * dy, dx * dy};
-                    float sr2 = 0, sg2 = 0, sb2 = 0, sa2 = 0, sw = 0;
-                    for (int k = 0; k < 4; k++) {
-                        if (tk && tk[idx[k]]) continue;                   /* keyed texels drop out of the filter */
-                        u32 t = tc[idx[k]]; float w = wt[k];
-                        sr2 += ((t >> 16) & 255) * w; sg2 += ((t >> 8) & 255) * w; sb2 += (t & 255) * w; sa2 += (t >> 24) * w; sw += w;
-                    }
-                    if (sw < 0.5f) continue;                              /* mostly transparent here: discard like the key */
-                    float inv = 1.f / (255.f * sw);
-                    ftr = sr2 * inv; ftg = sg2 * inv; ftb = sb2 * inv; fta = sa2 * inv;
-                } else {
-                    int tx = ffloor(at[AU] * ww * tw), ty = ffloor(at[AV] * ww * th);
-                    tx = WRAPX(tx); ty = WRAPY(ty);
-                    int ti = ty * tw + tx;
-                    if (tk && tk[ti]) continue;
-                    u32 t = tc[ti];
-                    ftr = ((t >> 16) & 255) * (1 / 255.f); ftg = ((t >> 8) & 255) * (1 / 255.f); ftb = (t & 255) * (1 / 255.f); fta = (t >> 24) * (1 / 255.f);
-                }
-                switch (tblend) {
-                case 1: r = ftr; g = ftg; bb = ftb; al = fta; break;                           /* DECAL */
-                case 3: case 6: r = ftr; g = ftg; bb = ftb; if (tex_alpha) al = fta; break;    /* DECALALPHA / COPY */
-                case 2: r *= ftr; g *= ftg; bb *= ftb; if (tex_alpha) al = fta; break;         /* MODULATE */
-                default: r *= ftr; g *= ftg; bb *= ftb; al *= fta; break;                      /* MODULATEALPHA */
-                }
-            }
-            if (spec) { r += at[ASR]; g += at[ASG]; bb += at[ASB]; }
-            if (fogon) { float f = at[AF]; f = f < 0 ? 0 : f > 1 ? 1 : f; r = r * f + fr * (1 - f); g = g * f + fg * (1 - f); bb = bb * f + fb * (1 - f); }
-            if (atest && !cmp(afunc, clamp255(al), aref)) continue;
+            float col[4];
+            if (!shade(S, at, col)) continue;
             u8 *dp = row + x * bp;
-            if (ablend) {
-                u32 old = bp == 2 ? *(u16 *)dp : *(u32 *)dp; int orr, og, ob, oa; unpack(old, &tpf, &orr, &og, &ob, &oa);
-                float sc[3] = {r, g, bb}, dc[3] = {orr / 255.f, og / 255.f, ob / 255.f}, da = oa / 255.f;
-                if (al < 0) al = 0; if (al > 1) al = 1;
-                float out[3];
-                for (int k = 0; k < 3; k++) out[k] = sc[k] * factor(sbl, al, da, sc, dc, k) + dc[k] * factor(dbl, al, da, sc, dc, k);
-                r = out[0]; g = out[1]; bb = out[2];
-            }
-            int ir = clamp255(r), ig = clamp255(g), ib = clamp255(bb);
-            if (is565) *(u16 *)dp = (u16)(((ir >> 3) << 11) | ((ig >> 2) << 5) | (ib >> 3));
-            else { u32 pv2 = pack(ir, ig, ib, &tpf); if (bp == 2) *(u16 *)dp = pv2; else *(u32 *)dp = pv2; }
+            if (bp == 2) *(u16 *)dp = (u16)outpix(S, col, S->ablend ? *(u16 *)dp : 0);
+            else *(u32 *)dp = outpix(S, col, S->ablend ? *(u32 *)dp : 0);
             if (zw) zrow[x] = zv;
         }
     }
@@ -269,12 +432,27 @@ static void raster_tri(const struct svx *a, const struct svx *b, const struct sv
 static int nworkers; static pthread_t workers[64];
 static pthread_mutex_t wm = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t wc = PTHREAD_COND_INITIALIZER, dc = PTHREAD_COND_INITIALIZER;
 static unsigned gen; static int next_band, nbands, busy;
+static struct surf *ms_targets[8]; static int nms_targets;      /* multisampled targets of the current batch */
+static double prof_tri, prof_res; static long prof_flushes, prof_tris;   /* VIPER_PROF breakdown */
+static pthread_mutex_t prof_m = PTHREAD_MUTEX_INITIALIZER;
+static void prof_lock(void) { pthread_mutex_lock(&prof_m); } static void prof_unlock(void) { pthread_mutex_unlock(&prof_m); }
+static double now(void);
+void raster_prof_report(double frames) {
+    if (prof_on <= 0 || frames <= 0) return;
+    fprintf(stderr, "[prof] raster per frame: %.1f flushes, %.0f tris, %.0fK span px, thread-time %.2f ms raster + %.2f ms resolve\n",
+            prof_flushes / frames, prof_tris / frames, prof_px / frames / 1000, prof_tri * 1e3 / frames, prof_res * 1e3 / frames);
+    prof_tri = prof_res = 0; prof_flushes = prof_tris = prof_px = 0;
+}
 static void run_bands(void) {
     for (;;) {
         int bnd = __atomic_fetch_add(&next_band, 1, __ATOMIC_RELAXED);
         if (bnd >= nbands) break;
         int yb = bnd * BAND, ye = yb + BAND;
+        double t0 = prof_on ? now() : 0;
         for (size_t i = 0; i < ntq; i++) raster_tri_band(&sq[tq[i].st], &tq[i].v[0], &tq[i].v[1], &tq[i].v[2], yb, ye);
+        double t1 = prof_on ? now() : 0;
+        for (int k = 0; k < nms_targets; k++) ms_resolve_rows(ms_targets[k], yb, ye);
+        if (prof_on) { double t2 = now(); prof_lock(); prof_tri += t1 - t0; prof_res += t2 - t1; prof_unlock(); }
     }
 }
 static void *worker(void *arg) {
@@ -286,8 +464,23 @@ static void *worker(void *arg) {
     }
     return NULL;
 }
+static void apply_msaa(void) {
+    ms_dbg = getenv("VIPER_MSAA_DEBUG") != NULL;
+    int n = msaa_want == 2 || msaa_want == 4 || msaa_want == 8 ? msaa_want : 1;
+    if (n != msaa_samples) { msaa_samples = n; fprintf(stderr, "[raster] MSAA %s\n", n > 1 ? (n == 2 ? "2x" : n == 4 ? "4x" : "8x") : "off"); }
+}
+static double now(void);
+extern double prof_raster;
 void raster_flush(void) {
-    if (!ntq) return;
+    if (!ntq) { apply_msaa(); return; }
+    double t_start = now();
+    if (prof_on < 0) prof_on = getenv("VIPER_PROF") != NULL;
+    prof_flushes++; prof_tris += ntq;
+    nms_targets = 0;
+    for (size_t i = 0; i < nsq; i++) if (sq[i].ms) {
+        int k; for (k = 0; k < nms_targets && ms_targets[k] != sq[i].T; k++) {}
+        if (k == nms_targets && nms_targets < 8) ms_targets[nms_targets++] = sq[i].T;
+    }
     if (!nworkers) {
         const char *e = getenv("VIPER_THREADS"); extern int plat_ncpu(void); long n = e ? atol(e) : plat_ncpu() - 1;
         if (n > 63) n = 63; if (n < 0) n = 0;
@@ -302,6 +495,9 @@ void raster_flush(void) {
         pthread_mutex_lock(&wm); while (busy) pthread_cond_wait(&dc, &wm); pthread_mutex_unlock(&wm);
     } else run_bands();
     ntq = 0; nsq = 0; st_fresh = 1;
+    ms_gen++;                                         /* samples reload from the surface in the next batch */
+    apply_msaa();
+    prof_raster += now() - t_start;
 }
 /* clip (near z>=0, far z<=w) then project and rasterize */
 static void lerpv(struct vtx *o, const struct vtx *a, const struct vtx *b, float t) {
@@ -414,6 +610,7 @@ COM(IDirect3DViewport2, Clear) {               /* (count, D3DRECT*, flags: 1 tar
             if (A(3) & 1) { u8 *d = G + t->data + y * t->pitch; for (int x = x0; x < x1; x++) { if (t->bpp == 16) ((u16 *)d)[x] = cpix; else ((u32 *)d)[x] = cpix; } }
             if ((A(3) & 2) && z) { u16 *zd = (u16 *)(G + z->data + y * z->pitch); for (int x = x0; x < x1; x++) zd[x] = 0xffff; }
         }
+        if ((A(3) & 2) && t->ms) ms_clear_z(t, x0, y0, x1, y1);
     }
     return 0;
 }

@@ -1,0 +1,87 @@
+/* Recompilation-only settings, shown in the game's own Options > Graphics page and saved to Config/recomp.cfg.
+ *
+ * The page is built by 0x47d900 (thiscall, ecx = page): it fills an array of 56-byte control records with the record
+ * constructor 0x408f30 (thiscall on the record, 14 stdcall arguments), ends it with the terminator record at 0x563828 and
+ * hands it to 0x4790c0 (thiscall page, array). We hook the builder and, after it returns, add our own controls the same
+ * way. Record constructor arguments:
+ *   0 type (5 text, 8 cycler, 0xb checkbox, 0xc radio), 2 x, 3 y, 6 text (char*) or cycler list, 8 &variable,
+ *   9 style (cycler 0x15, checkbox 7, text 0xb/0xc colour); the rest 0.
+ * A cycler list is a packed multi-string ("OFF\0LOW\0HI\0\0", built by 0x475db0); its variable is the u32 index of
+ * the selected entry. */
+#include "shim.h"
+
+extern int msaa_want;
+extern char game_root[];
+
+static const int msaa_values[4] = {1, 2, 4, 8};
+static int msaa_index = 0;                       /* saved setting, index into msaa_values */
+static u32 g_var, g_list, g_label, g_recs;       /* guest memory for our controls */
+static u32 page;
+
+static int index_of(int samples) { for (int i = 0; i < 4; i++) if (msaa_values[i] == samples) return i; return 0; }
+
+static void cfg_path(char *out, size_t n) { snprintf(out, n, "%s/Config/recomp.cfg", game_root); }
+static void cfg_load(void) {
+    char p[1200]; cfg_path(p, sizeof p);
+    FILE *f = fopen(p, "r"); if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof line, f)) { int v; if (sscanf(line, "msaa %d", &v) == 1) msaa_index = index_of(v); }
+    fclose(f);
+}
+static void cfg_save(void) {
+    char p[1200]; cfg_path(p, sizeof p);
+    FILE *f = fopen(p, "w"); if (!f) { fprintf(stderr, "[gfxopts] cannot write %s\n", p); return; }
+    fprintf(f, "# Settings of the recompiled build (not read by the original game)\nmsaa %d\n", msaa_values[msaa_index]);
+    fclose(f);
+}
+
+static void gfx_pre(void) { page = ecx; }
+static void make_record(u32 rec, u32 type, u32 x, u32 y, u32 text, u32 var, u32 style) {
+    u32 s_ecx = ecx; ecx = rec;
+    guest_call(0x408f30, 14, type, 0, x, y, 0, 0, text, 0, var, style, 0, 0, 0, 0);
+    ecx = s_ecx;
+}
+static void add_records(u32 recs) {
+    u32 s_ecx = ecx; ecx = page;
+    guest_call(0x4790c0, 1, recs);
+    ecx = s_ecx;
+}
+static void gfx_post(void) {
+    if (!page) return;
+    if (R32(page) != 0x4cb788) return;           /* not the normal graphics page (e.g. the no-3D-hardware warning) */
+    W32(g_var, msaa_index);
+    /* text colour exactly as the game picks it for its own labels */
+    u32 style = R32(0x564494) == R32(0x564714) ? 0xb : 0xc;
+    /* cycler + label, one row below Reflections (cycler 0x1b8,0x12c / label 0x1ed,0x12e) */
+    make_record(g_recs, 8, 0x1b8, 0x140, g_list, g_var, 0x15);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
+    make_record(g_recs, 5, 0x1ed, 0x142, g_label, 0, style);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
+    page = 0;
+}
+
+/* called once per presented frame */
+void gfxopts_poll(void) {
+    if (!g_var) return;
+    u32 v = R32(g_var);
+    if (v < 4 && (int)v != msaa_index) {
+        msaa_index = v; msaa_want = msaa_values[v];
+        cfg_save();
+    }
+}
+
+void gfxopts_init(void) {
+    cfg_load();
+    const char *e = getenv("VIPER_MSAA");        /* override for testing; not saved */
+    if (e) msaa_index = index_of(atoi(e));
+    msaa_want = msaa_values[msaa_index];
+
+    g_var = gh_alloc(4, 1); W32(g_var, msaa_index);
+    static const char list[] = "OFF\0" "2X\0" "4X\0" "8X\0";   /* + the final empty string from the literal's NUL */
+    g_list = gh_alloc(sizeof list + 1, 1); memcpy(G + g_list, list, sizeof list);
+    g_label = gh_alloc(32, 1); strcpy((char *)G + g_label, "Anti-aliasing");
+    g_recs = gh_alloc(2 * 56, 1);
+    rt_hook(0x47d900, gfx_pre, gfx_post);
+}

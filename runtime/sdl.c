@@ -135,6 +135,7 @@ static void run_script(void) {
 }
 
 void present_hook(struct surf *f) {
+    extern void gfxopts_poll(void); gfxopts_poll();
     run_script(); last_front = f;
     ensure_window();
     if (!tex || tex_w != f->w || tex_h != f->h || tex_bpp != f->bpp) {
@@ -157,6 +158,7 @@ void present_hook(struct surf *f) {
     { extern double prof_raster; static double last; static struct timespec t0; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
       if (getenv("VIPER_PROF") && frames % 100 == 0) { double el = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
         if (t0.tv_sec) fprintf(stderr, "[prof] frame %llu: %.1f fps, raster %.0f%%\n", (unsigned long long)frames, 100 / el, 100 * (prof_raster - last) / el);
+        { extern void raster_prof_report(double); raster_prof_report(100); }
         last = prof_raster; t0 = t; } }
     if (shot_at && frames == (u64)shot_at) save_shot();
     SDL_RenderPresent(ren);

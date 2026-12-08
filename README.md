@@ -82,6 +82,8 @@ The game opens in a resizable window at 2x size, with sound.
 
 - Menus use the mouse. Default driving keys are the arrow keys; Space resets the car.
 - Gamepads: plug one in before starting, then use Options > Controls > joystick preset. Tick *Force Feedback* for rumble.
+- Anti-aliasing (MSAA): Options > Graphics > *Anti-aliasing*, OFF / 2X / 4X / 8X. This control is added by the
+  recompilation; it is saved in `Viper Racing/Config/recomp.cfg`, which the original game does not read.
 - Settings, saves and replays are written into `Viper Racing/Config`, as in the original game.
 
 ### Options (environment variables)
@@ -91,6 +93,7 @@ The game opens in a resizable window at 2x size, with sound.
 | `VIPER_SCALE=k` | initial window scale (default 2) |
 | `VIPER_NOSOUND=1` | no audio |
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
+| `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
 | `VIPER_THREADS=n` | rasterizer worker threads (default: cores - 1) |
 | `VIPER_PROF=1` | print the frame rate every 100 frames |
 | `VIPER_FFLOG=1` | print force-feedback forces and rumble levels |

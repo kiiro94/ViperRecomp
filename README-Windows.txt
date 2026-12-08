@@ -38,6 +38,8 @@ Playing
 -------
 
 - The game opens in a resizable window. Menus use the mouse; default driving keys are the arrow keys, Space resets the car.
+- Anti-aliasing: Options > Graphics > Anti-aliasing (OFF / 2X / 4X / 8X). Higher settings smooth edges more but need
+  more CPU; 8X is meant for CPUs with 8 or more cores.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
   Tick "Force Feedback" there for rumble.
 - Settings, saves and replays are stored in "Viper Racing\Config", as in the original game.
@@ -54,6 +56,7 @@ Options are environment variables. Set them in a command prompt before starting,
   VIPER_SCALE=k         initial window size multiplier (default 2)
   VIPER_NOSOUND=1       no sound
   VIPER_FILTER=0        original blocky textures (no smoothing)
+  VIPER_MSAA=4          anti-aliasing for this run only (1, 2, 4 or 8), overriding the Options setting
   VIPER_PROF=1          print the frame rate
 
 
