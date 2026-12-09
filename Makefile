@@ -21,12 +21,11 @@ $(B)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
 $(B)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h
 	gcc $(CFLAGS) $(RTOPT) -I runtime -c $< -o $@
 # GPU backend shaders: GLSL -> SPIR-V, embedded as C arrays (glslangValidator: Fedora glslang, Debian glslang-tools)
-$(B)/gpu_shaders.h: runtime/shaders/d3d.vert runtime/shaders/d3d.frag runtime/shaders/copy.frag
+SHADERS := runtime/shaders/d3d.vert $(addprefix runtime/shaders/,d3d.frag copy.frag hload.frag down.frag comp.frag)
+$(B)/gpu_shaders.h: $(SHADERS)
 	@mkdir -p $(B)
-	glslangValidator -V --quiet --vn d3d_vert_spv runtime/shaders/d3d.vert -o $(B)/d3d_vert.h
-	glslangValidator -V --quiet --vn d3d_frag_spv runtime/shaders/d3d.frag -o $(B)/d3d_frag.h
-	glslangValidator -V --quiet --vn copy_frag_spv runtime/shaders/copy.frag -o $(B)/copy_frag.h
-	cat $(B)/d3d_vert.h $(B)/d3d_frag.h $(B)/copy_frag.h > $@
+	for f in $(SHADERS); do n=$$(basename $$f | tr . _)_spv; glslangValidator -V --quiet --vn $$n $$f -o $(B)/$$n.h || exit 1; done
+	cat $(foreach f,$(SHADERS),$(B)/$(subst .,_,$(notdir $(f)))_spv.h) > $@
 $(B)/gpu.o $(B)/win/gpu.o: $(B)/gpu_shaders.h
 # the rasterizer's pixel loops: vectorization, inline floorf/ceilf (no errno); valid on any x86-64
 RASTOPT := -O3 -fno-math-errno

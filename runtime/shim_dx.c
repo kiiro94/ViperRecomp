@@ -156,7 +156,9 @@ COM(IDirectDrawSurface, ReleaseDC) { return 0; }
 COM(IDirectDrawSurface, Flip) { raster_flush(); { extern void gyield(void); gyield(); }                 /* swap the pixel memory of front and back, keep object identities */
     struct surf *f = S(o); if (!f->back) return 0;
     struct surf *b = S(f->back); u32 t = f->data; f->data = b->data; b->data = t;
+    extern struct surf *present_back; present_back = b;          /* the surface the frame was drawn into (GPU target) */
     extern void present_hook(struct surf *front); present_hook(f);
+    present_back = NULL;
     return 0;
 }
 COM(IDirectDrawSurface, Blt) { raster_flush();                  /* (dstRECT*, srcSurface, srcRECT*, flags, DDBLTFX*) */

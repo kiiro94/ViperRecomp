@@ -310,3 +310,45 @@
   follows the renderer in use: 4x with GPU, off with CPU (also after a fallback to CPU). The menu shows the effective
   value; recomp.cfg gets an `msaa` line only once a value is picked. VIPER_MSAA is a separate per-run override and is
   never saved.
+
+## GPU renderer, step 3: custom resolution (2026-12-09)
+- Went through an integer "Render scale" cycler and a "Resolution" cycler of 4:3 sizes; ended as a "Custom" choice in
+  the game's own Screen Resolution radios plus a size box (gfxopts.c).
+- The game: page builder 0x47d900 makes radios (record type 0x0c: text, value, &video_mode at page+0x18, style 8) for
+  video_mode 1..4 = 512x384, 640x480, 800x600, 1024x768, each only if 0x44f4c0(mode) says the display mode exists
+  (512x384 never does here). The page saves video_mode to options.cfg on exit (0x47e550); race start (0x460560) reads
+  it, checks 0x44f4c0 (unavailable -> 2) and calls 0x448c10(mode), whose jump table sets the size (5+ = error).
+- Custom = video_mode 1. Our radio shares the variable, so the group works natively. Hooks (direct calls routed through
+  dispatch() by HOOKED_CALLS in tools/lift.py): 0x44f4c0 reports mode 1 available, except inside the page builder
+  (else the game adds its own 512x384 radio); 0x448c10 turns 1 into 4 (the game runs at 1024x768); 0x47e550 (page
+  closes) reads video_mode and the size box. At start the game's options.cfg is read for video_mode.
+- Size box: record type 9, as the main menu's name box (0x481510 builds it by hand): x, y, w, h, 1, -(max+1), buffer,
+  style 9; the control edits the buffer in place (click sets the cursor, Backspace, WM_CHAR). Width under 0x78 clips
+  the text. Parsed as WxH or a height; width = height * 4/3. Saved as `custom WxH` in recomp.cfg; default the desktop
+  height. VIPER_RESOLUTION overrides the size for a run. Script action `type:<text>` sends WM_CHARs.
+- The window follows the Screen Resolution setting (gfx_window_size: the mode's size or the custom size, fitted to
+  the usable display area): at creation, and via sdl_window_follow() as soon as the setting changes; not on the game's
+  own mode switches (menus are always 640x480). VIPER_SCALE overrides. The window is not resizable (no
+  SDL_WINDOW_RESIZABLE); only the setting sizes it. While the page exists (live_page: built ..
+  saved) gfxopts_poll reads video_mode every frame (radio clicks apply at once) and the size box after a 1 s pause or
+  on Enter (sdl_enter_count), since typing "1600x1200" passes through "1600", a valid height.
+- Any surface (640x480 menus, 1024x768 race) is drawn at the chosen width, same aspect; factors are non-integer (1.875
+  for 1920 over 1024), so the shaders map with floor(frag * w / hw) and down.frag averages the hi-res pixels whose
+  centres fall inside each 1x pixel. Scissors/clear rects map edges with hx()/hy() (rounded).
+- gpu.c, per target with a hi-res size: hi-res colour hi[] (two when MSAA resolves into it: ping-pong, since a texture
+  cannot be sampled and resolved into in the same pass) and hi-res depth (zh, or zms with MSAA).
+  Per batch: upload the rect into src (1x); hload.frag copies into hi the pixels where src != c (c = last 1x GPU
+  result = what the game's memory held after the last batch), i.e. what the game's 2D code changed; draw at the hi-res size;
+  down.frag box-filters hi into c, which is read back as before. A fresh hi image loads the whole surface (hfresh).
+- Presentation: Flip passes the back surface (present_back), whose grt holds the frame. gpu_compose() uploads the
+  flipped frame into src and comp.frag picks hi where frame == c, else the frame's own pixel (HUD, text). Only when the
+  target was drawn since the last present (drawn_seq), so menus without 3D never show stale hi-res pixels.
+- The window is presented through the same Vulkan device (SDL_CreateGPURenderer, set up by sdl_gpu_device() when the
+  GPU renderer starts) and the composed texture is wrapped with SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, so it never
+  leaves the GPU. If that renderer cannot be made, the image is read back and uploaded (also used for screenshots).
+  The window image is BGRA8 (SDL_PIXELFORMAT_ARGB8888): SDL's GPU renderer has no RGB565 textures (it converts 565
+  uploads, but cannot convert a wrapped GPU texture), and the first version, 565, showed a black window as soon as the
+  hi-res image was used. Screenshots read the image directly and did not show it; the script action
+  `wshot:<file>` saves what the window renderer actually drew (SDL_RenderReadPixels).
+- RX 7800 XT, race at 4x MSAA: share of the frame in the renderer 9% (1024x768), 10% (1440x1080), 12% (1920x1440),
+  15-16% (2880x2160), all at the 62 fps cap. Works headless on lavapipe and in the Windows build under Wine.

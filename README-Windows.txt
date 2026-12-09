@@ -43,6 +43,13 @@ Playing
   fine; with the CPU renderer they need more CPU, and 8X is meant for CPUs with 8 or more cores.
 - Renderer: Options > Graphics > Renderer, GPU (default) or CPU. GPU uses Vulkan (any graphics card from about
   2016 on, with current drivers). Without Vulkan the game falls back to CPU automatically.
+- Custom resolution: Options > Graphics > Screen Resolution > Custom, then type the size in the box next to it
+  (click at the end of the text, Backspace, then e.g. 1920x1440 or just 1440). The game runs at 1024 x 768 and, with
+  the GPU renderer, draws the 3D scenes at your size; menus and the HUD stay as they are. 4:3 only for now (the width
+  follows the height).
+- Window size: the window follows Screen Resolution (640 x 480 gives a 640x480 window, Custom the custom size), at
+  start and as soon as you change it (a typed Custom size applies on Enter or after a second); shrunk to fit your
+  screen if needed. The window cannot be resized by hand.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
   Tick "Force Feedback" there for rumble.
 - Settings, saves and replays are stored in "Viper Racing\Config", as in the original game.
@@ -56,11 +63,12 @@ Options are environment variables. Set them in a command prompt before starting,
     set VIPER_SCALE=1
     viper.exe
 
-  VIPER_SCALE=k         initial window size multiplier (default 2)
+  VIPER_SCALE=k         window size, k times the game's mode, instead of following Screen Resolution
   VIPER_NOSOUND=1       no sound
   VIPER_FILTER=0        original blocky textures (no smoothing)
   VIPER_MSAA=4          anti-aliasing for this run only (1, 2, 4 or 8), overriding the Options setting
   VIPER_RENDERER=gpu    renderer for this run only (cpu or gpu), overriding the Options setting
+  VIPER_RESOLUTION=1920x1440  Custom size for this run only (when Custom is selected)
   VIPER_PROF=1          print the frame rate
 
 

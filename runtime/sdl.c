@@ -1,17 +1,23 @@
 /* SDL3 front end: window, presentation of the DirectDraw primary surface, keyboard/mouse -> Win32 messages + DirectInput state.
  * Env: VIPER_SHOT=N:file.png  save the Nth presented frame;  VIPER_EXIT_AFTER=N  exit after N presented frames;
- *      VIPER_SCALE=k  initial window scale (default 2). */
+ *      VIPER_SCALE=k  window size, k x the game's mode (default: the Screen Resolution setting). */
 #define _GNU_SOURCE
 #include "com.h"
 #include <SDL3/SDL.h>
 #include <time.h>
 
 static SDL_Window *win; static SDL_Renderer *ren; static SDL_Texture *tex;
+static SDL_GPUDevice *gdev; static int ren_gpu;      /* the GPU renderer's device, when presenting through it */
+static SDL_Texture *htex; static void *htex_src; static int htex_w, htex_h;   /* hi-res window image */
+static int hires_frame;                              /* this frame was presented from the hi-res image */
+struct surf *present_back;
+unsigned sdl_enter_count;                         /* Enter presses (gfxopts.c: apply the custom size now) */
 static int tex_w, tex_h, tex_bpp;
 u8 di_keys[256];                                  /* DirectInput keyboard state (DIK_* index, 0x80 = down) */
 int mouse_x, mouse_y, mouse_buttons;
 static u64 frames;
 static int shot_at; static char shot_file[512]; static u64 exit_after;
+static int wshot_at; static char wshot_file[512];   /* what the window renderer drew (SDL_RenderReadPixels) */
 
 /* ---- message queue for GetMessage/PeekMessage ---- */
 struct qmsg { u32 hwnd, msg, wp, lp; };
@@ -43,19 +49,63 @@ static void init_maps(void) {
 #undef K
 }
 
+/* With the Vulkan renderer on, the window is presented through the same GPU device (SDL's GPU renderer), so the
+ * hi-res image can be shown without leaving the GPU. Otherwise, or if that fails, SDL picks a renderer. */
+static void make_renderer(void) {
+    ren_gpu = 0;
+    if (gdev) {
+        ren = SDL_CreateGPURenderer(gdev, win);
+        if (ren) ren_gpu = 1;
+        else fprintf(stderr, "[sdl] GPU renderer for the window failed (%s), using SDL's default\n", SDL_GetError());
+    }
+    if (!ren && !(ren = SDL_CreateRenderer(win, NULL))) { fprintf(stderr, "SDL renderer: %s\n", SDL_GetError()); exit(1); }
+    SDL_SetRenderVSync(ren, 1);
+    fprintf(stderr, "[sdl] presenting with %s\n", SDL_GetRendererName(ren));
+}
+void sdl_gpu_device(SDL_GPUDevice *d) {           /* called once the Vulkan renderer's device exists */
+    gdev = d;
+    if (!win) return;                             /* ensure_window will use it */
+    if (tex) SDL_DestroyTexture(tex); tex = NULL; tex_w = 0;
+    if (htex) SDL_DestroyTexture(htex); htex = NULL; htex_src = NULL;
+    SDL_DestroyRenderer(ren); ren = NULL;
+    make_renderer();
+}
+/* window size: VIPER_SCALE x the game's mode, else the Screen Resolution setting (640x480 ... 1024x768, or the Custom
+ * size; gfxopts.c), kept within the desktop's usable area, same aspect */
+static void window_size(int *pw, int *ph) {
+    int ww, wh;
+    if (getenv("VIPER_SCALE")) { int k = atoi(getenv("VIPER_SCALE")); if (k < 1) k = 1; *pw = dd_mode_w * k; *ph = dd_mode_h * k; return; }
+    extern void gfx_window_size(int *w, int *h); gfx_window_size(&ww, &wh);
+    SDL_Rect ub;
+    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &ub) && ub.w > 0 && ub.h > 0) {
+        int mh = ub.h - 40;                        /* room for the title bar */
+        if (wh > mh) { ww = ww * mh / wh; wh = mh; }
+        if (ww > ub.w) { wh = wh * ub.w / ww; ww = ub.w; }
+    }
+    *pw = ww; *ph = wh;
+}
+/* the Screen Resolution setting changed (Options page closed): resize the window to it */
+void sdl_window_follow(void) {
+    if (!win || getenv("VIPER_SCALE")) return;
+    if (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) return;
+    int w, h; window_size(&w, &h);
+    SDL_SetWindowSize(win, w, h);
+    fprintf(stderr, "[sdl] window %dx%d (Screen Resolution)\n", w, h);
+}
 static void ensure_window(void) {
     if (win) return;
     init_maps();
     const char *s = getenv("VIPER_SHOT"); if (s) sscanf(s, "%d:%511s", &shot_at, shot_file);
     s = getenv("VIPER_EXIT_AFTER"); if (s) exit_after = strtoull(s, 0, 10);
-    int scale = getenv("VIPER_SCALE") ? atoi(getenv("VIPER_SCALE")) : 2;
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); exit(1); }
-    if (!SDL_CreateWindowAndRenderer("Viper Racing (recompiled)", dd_mode_w * scale, dd_mode_h * scale, SDL_WINDOW_RESIZABLE, &win, &ren)) {
+    int ww, wh; window_size(&ww, &wh);
+    /* not resizable: the size follows Options > Graphics > Screen Resolution (sdl_window_follow) */
+    if (!(win = SDL_CreateWindow("Viper Racing (recompiled)", ww, wh, 0))) {
         fprintf(stderr, "SDL window: %s\n", SDL_GetError()); exit(1);
     }
-    SDL_SetRenderVSync(ren, 1);
+    make_renderer();
     SDL_HideCursor();      /* the game draws its own cursor (it ran fullscreen); SDL hides ours only over this window */
-    fprintf(stderr, "[sdl] window %dx%d (video driver %s)\n", dd_mode_w * scale, dd_mode_h * scale, SDL_GetCurrentVideoDriver());
+    fprintf(stderr, "[sdl] window %dx%d (video driver %s)\n", ww, wh, SDL_GetCurrentVideoDriver());
 }
 
 static u32 win_time(void) { return (u32)SDL_GetTicks(); }
@@ -72,6 +122,7 @@ void sdl_pump(void) {
             if (sc >= SDL_SCANCODE_COUNT) break;
             u8 dik = sc_dik[sc], vk = sc_vk[sc];
             if (dik) di_keys[dik] = down ? 0x80 : 0;
+            if (down && (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)) sdl_enter_count++;
             if (vk) {
                 u32 lp = ((u32)(dik & 0x7f) << 16) | 1 | ((dik & 0x80) ? 1u << 24 : 0) | (down ? (e.key.repeat ? 1u << 30 : 0) : 0xC0000000u);
                 int sys = (vk == 0x12) || (SDL_GetModState() & SDL_KMOD_ALT);
@@ -102,10 +153,14 @@ void sdl_pump(void) {
 }
 
 static struct surf *last_front;
-static void save_shot(void) {                    /* the game's front buffer at native resolution (not the scaled window) */
+static void save_shot(void) {                    /* the game's frame (hi-res image if any), not the scaled window */
     struct surf *f = last_front; if (!f || f->bpp != 16) return;
-    SDL_Surface *s = SDL_CreateSurfaceFrom(f->w, f->h, SDL_PIXELFORMAT_RGB565, G + f->data, f->pitch);
-    if (s) { if (!SDL_SavePNG(s, shot_file)) fprintf(stderr, "[sdl] SavePNG: %s\n", SDL_GetError()); else fprintf(stderr, "[sdl] saved %s (frame %llu, %dx%d)\n", shot_file, (unsigned long long)frames, f->w, f->h); SDL_DestroySurface(s); }
+    static u32 *hb; extern int gpu_compose_read(u32 *out);
+    SDL_Surface *s;
+    if (hires_frame && (hb = realloc(hb, (size_t)htex_w * htex_h * 4)) && gpu_compose_read(hb))
+        s = SDL_CreateSurfaceFrom(htex_w, htex_h, SDL_PIXELFORMAT_XRGB8888, hb, htex_w * 4);
+    else s = SDL_CreateSurfaceFrom(f->w, f->h, SDL_PIXELFORMAT_RGB565, G + f->data, f->pitch);
+    if (s) { if (!SDL_SavePNG(s, shot_file)) fprintf(stderr, "[sdl] SavePNG: %s\n", SDL_GetError()); else fprintf(stderr, "[sdl] saved %s (frame %llu, %dx%d)\n", shot_file, (unsigned long long)frames, s->w, s->h); SDL_DestroySurface(s); }
 }
 
 /* scripted input for automated runs: VIPER_SCRIPT="frame:click:x,y;frame:key:VK;frame:shot:file.png" (logical 640x480 coords) */
@@ -124,10 +179,15 @@ static void run_script(void) {
             msg_post(0, 0x200, 0, lp); msg_post(0, 0x201, 1, lp); msg_post(0, 0x202, 0, lp);
         } else if (!strcmp(act, "key")) {
             u32 vk = strtoul(arg, 0, 0); msg_post(0, 0x100, vk, 1); msg_post(0, 0x101, vk, 0xC0000001u);
+            if (vk == 13) sdl_enter_count++;
+        } else if (!strcmp(act, "type")) {                      /* text, as WM_CHAR messages */
+            for (const char *c = arg; *c; c++) msg_post(0, 0x102, (u8)*c, 1);
         } else if (!strcmp(act, "dik")) {                       /* hold a DirectInput key: dik:0xC8=1 / =0 */
             unsigned k, v; sscanf(arg, "%x=%u", &k, &v); if (k < 256) di_keys[k] = v ? 0x80 : 0;
         } else if (!strcmp(act, "pad") || !strcmp(act, "padb")) {      /* virtual gamepad: pad:AXIS=float (SDL axis idx), padb:BUTTON=0/1 */
             extern void vpad_set(int, int, float); int k; float v; sscanf(arg, "%d=%f", &k, &v); vpad_set(k, act[3] == 'b', v);
+        } else if (!strcmp(act, "wshot")) {
+            snprintf(wshot_file, sizeof wshot_file, "%s", arg); wshot_at = frames + 1;
         } else if (!strcmp(act, "shot")) {
             snprintf(shot_file, sizeof shot_file, "%s", arg); shot_at = frames + 1;
         }
@@ -153,8 +213,35 @@ void present_hook(struct surf *f) {
         for (int y = 0; y < f->h; y++) for (int x = 0; x < f->w; x++) { u32 e = pal ? pal[R8(f->data + y * f->pitch + x)] : 0; rgb[y * f->w + x] = ((e & 0xff) << 16) | (e & 0xff00) | ((e >> 16) & 0xff); }
         SDL_UpdateTexture(tex, NULL, rgb, f->w * 4);
     } else SDL_UpdateTexture(tex, NULL, G + f->data, f->pitch);
+    /* hi-res: the composed window image (gpu.c); through the GPU renderer it stays on the GPU, otherwise read back */
+    extern SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h); extern int gpu_compose_read(u32 *out);
+    int hw = 0, hh = 0; SDL_GPUTexture *ht = gpu_compose(f, present_back, &hw, &hh);
+    hires_frame = 0;
+    if (ht) {
+        if (!htex || htex_w != hw || htex_h != hh || (ren_gpu && htex_src != (void *)ht)) {
+            if (htex) SDL_DestroyTexture(htex);
+            if (ren_gpu) {
+                SDL_PropertiesID p = SDL_CreateProperties();
+                SDL_SetPointerProperty(p, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, ht);
+                SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ARGB8888);   /* = B8G8R8A8_UNORM */
+                SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, hw);
+                SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, hh);
+                htex = SDL_CreateTextureWithProperties(ren, p);
+                SDL_DestroyProperties(p);
+            } else htex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, hw, hh);
+            if (htex) SDL_SetTextureScaleMode(htex, SDL_SCALEMODE_LINEAR);
+            else fprintf(stderr, "[sdl] hi-res texture: %s\n", SDL_GetError());
+            htex_src = ht; htex_w = hw; htex_h = hh;
+        }
+        if (htex && !ren_gpu) {
+            static u32 *buf; buf = realloc(buf, (size_t)hw * hh * 4);
+            if (!gpu_compose_read(buf)) { SDL_DestroyTexture(htex); htex = NULL; }
+            else SDL_UpdateTexture(htex, NULL, buf, hw * 4);
+        }
+        hires_frame = htex != NULL;
+    }
     SDL_RenderClear(ren);
-    SDL_RenderTexture(ren, tex, NULL, NULL);
+    SDL_RenderTexture(ren, hires_frame ? htex : tex, NULL, NULL);
     frames++;
     { extern double prof_raster; static double last; static struct timespec t0; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
       if (getenv("VIPER_PROF") && frames % 100 == 0) { double el = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
@@ -162,6 +249,11 @@ void present_hook(struct surf *f) {
         { extern void raster_prof_report(double); raster_prof_report(100); }
         last = prof_raster; t0 = t; } }
     if (shot_at && frames == (u64)shot_at) save_shot();
+    if (wshot_at && frames == (u64)wshot_at) {
+        SDL_Surface *s = SDL_RenderReadPixels(ren, NULL);
+        if (s) { SDL_SavePNG(s, wshot_file); fprintf(stderr, "[sdl] saved window %s (%dx%d)\n", wshot_file, s->w, s->h); SDL_DestroySurface(s); }
+        else fprintf(stderr, "[sdl] RenderReadPixels: %s\n", SDL_GetError());
+    }
     SDL_RenderPresent(ren);
     sdl_pump();
     if (exit_after && frames >= exit_after) { fprintf(stderr, "[sdl] exit after %llu frames\n", (unsigned long long)frames); fflush(NULL); exit(0); }

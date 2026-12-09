@@ -13,7 +13,16 @@
  * MSAA (Options > Graphics > Anti-aliasing) follows the CPU rasterizer's rule: at the start of each batch every sample
  * of a pixel is the surface pixel; the batch draws into a multisampled target that is resolved back into the 1x target
  * and read back as usual. Only depth stays per-sample across batches (as the CPU's per-sample depth does). The surface
- * rectangle is uploaded into a separate texture and copied into all samples by a full-screen pass (copy.frag). */
+ * rectangle is uploaded into a separate texture and copied into all samples by a full-screen pass (copy.frag).
+ *
+ * Resolution (Options > Graphics > Resolution) draws the 3D at a chosen size above the game's own (any factor, e.g.
+ * 1920x1440 for the game's 1024x768 is 1.875x):
+ *   - each target has a hi-res colour image (hi, ping-ponged when MSAA resolves into it) and hi-res depth;
+ *   - at the start of a batch, pixels the game's 2D code changed since the last batch (surface != last 1x result)
+ *     are copied into the hi-res image, upscaled (hload.frag); the batch is drawn at the hi-res size; the 1x result
+ *     for the game's memory is the box-filtered hi-res image (down.frag), read back as usual;
+ *   - at presentation, gpu_compose() builds the window image: the hi-res pixel where the flipped frame still holds
+ *     the GPU's 1x result, else the game's own pixel, upscaled (HUD, text: comp.frag). */
 #include "raster.h"
 #include <SDL3/SDL.h>
 #include <stddef.h>
@@ -23,7 +32,10 @@ int renderer_want;                                     /* 0 CPU, 1 GPU */
 static int renderer_on;                                /* applied value */
 static int gpu_failed;
 static SDL_GPUDevice *dev;
-static SDL_GPUShader *vs, *fs, *fs_copy;
+static SDL_GPUShader *vs, *fs, *fs_copy, *fs_hload, *fs_down, *fs_comp;
+static SDL_GPUGraphicsPipeline *p_hload, *p_down, *p_comp;
+static SDL_GPUBuffer *fsbuf;                          /* one full-screen triangle, for passes outside a batch */
+static unsigned present_seq;                          /* counts presented frames */
 static SDL_GPUSampler *smp;
 static SDL_GPUTexture *dummy_tex, *dummy_key;
 static SDL_GPUTransferBuffer *upbuf, *downbuf; static u32 upcap, downcap;
@@ -31,7 +43,8 @@ static SDL_GPUBuffer *vbuf; static u32 vcap;
 
 struct gtex { SDL_GPUTexture *t, *k; int w, h; u32 ver; int has_key; };
 #define MAXCLR 16
-struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms; int w, h, n; int nclr, clr_all; int clr[MAXCLR][4]; };
+struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms, *hi[2], *zh; int w, h, n, hw, hh, hcur, hfresh; unsigned drawn_seq;
+             int nclr, clr_all; int clr[MAXCLR][4]; };
 
 struct gvert { float pos[4], uv[2], col[4], spec[4]; };
 #define AL(n) (((n) + 255u) & ~255u)
@@ -41,6 +54,7 @@ int gpu_active(void) { return renderer_on && !gpu_failed; }
 int gpu_unavailable(void) { return gpu_failed; }
 
 static int zclear_pipeline_ok(void);
+static int hires_setup(void);
 static int gpu_init(void) {
     if (dev) return 1;
     if (gpu_failed) return 0;
@@ -61,17 +75,22 @@ static int gpu_init(void) {
     fs = SDL_CreateGPUShader(dev, &si);
     si.code = (const Uint8 *)copy_frag_spv; si.code_size = sizeof copy_frag_spv; si.num_samplers = 1; si.num_uniform_buffers = 0;
     fs_copy = SDL_CreateGPUShader(dev, &si);
+    si.num_uniform_buffers = 1;
+    si.code = (const Uint8 *)hload_frag_spv; si.code_size = sizeof hload_frag_spv; si.num_samplers = 2; fs_hload = SDL_CreateGPUShader(dev, &si);
+    si.code = (const Uint8 *)down_frag_spv; si.code_size = sizeof down_frag_spv; si.num_samplers = 1; fs_down = SDL_CreateGPUShader(dev, &si);
+    si.code = (const Uint8 *)comp_frag_spv; si.code_size = sizeof comp_frag_spv; si.num_samplers = 3; fs_comp = SDL_CreateGPUShader(dev, &si);
     SDL_GPUSamplerCreateInfo sci = {0};
     sci.min_filter = sci.mag_filter = SDL_GPU_FILTER_NEAREST; sci.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     sci.address_mode_u = sci.address_mode_v = sci.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     smp = SDL_CreateGPUSampler(dev, &sci);
-    if (!vs || !fs || !fs_copy || !smp || !zclear_pipeline_ok()) { fprintf(stderr, "[gpu] setup failed (%s): using the CPU renderer\n", SDL_GetError()); gpu_failed = 1; return 0; }
+    if (!vs || !fs || !fs_copy || !fs_hload || !fs_down || !fs_comp || !smp || !zclear_pipeline_ok() || !hires_setup()) { fprintf(stderr, "[gpu] setup failed (%s): using the CPU renderer\n", SDL_GetError()); gpu_failed = 1; return 0; }
     SDL_GPUTextureCreateInfo ti = {0};
     ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = ti.height = 1; ti.layer_count_or_depth = 1; ti.num_levels = 1; ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
     ti.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM; dummy_tex = SDL_CreateGPUTexture(dev, &ti);
     ti.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM; dummy_key = SDL_CreateGPUTexture(dev, &ti);
     if (!dummy_tex || !dummy_key) { fprintf(stderr, "[gpu] setup failed (%s): using the CPU renderer\n", SDL_GetError()); gpu_failed = 1; return 0; }
     fprintf(stderr, "[gpu] Vulkan renderer on (%s)\n", SDL_GetGPUDeviceDriver(dev));
+    extern void sdl_gpu_device(SDL_GPUDevice *d); sdl_gpu_device(dev);   /* present through the same device */
     return 1;
 }
 
@@ -85,6 +104,19 @@ void gpu_apply_setting(void) {
 
 /* ---- resources ---- */
 int raster_msaa_samples(void);
+int raster_gpu_compare(void);
+int render_res_w, render_res_h;                        /* Options > Graphics > Resolution (gfxopts.c); 0 = the game's own */
+/* the size the 3D of a w x h surface is drawn at: the chosen width, same aspect; never below the surface itself, and
+ * the surface's own size in compare mode (which checks against the 1x CPU result) */
+static void target_size(int w, int h, int *hw, int *hh) {
+    *hw = w; *hh = h;
+    if (raster_gpu_compare() || render_res_w <= w || render_res_w > 8192) return;
+    *hw = render_res_w; *hh = (int)((long long)h * render_res_w / w);
+}
+/* surface coordinate -> hi-res coordinate (pixel edges) */
+static int hx(const struct grt *g, int x) { return (int)(((long long)x * g->hw + g->w / 2) / g->w); }
+static int hy(const struct grt *g, int y) { return (int)(((long long)y * g->hh + g->h / 2) / g->h); }
+static SDL_Rect hrect(const struct grt *g, int x0, int y0, int x1, int y1) { SDL_Rect r = {hx(g, x0), hy(g, y0), hx(g, x1) - hx(g, x0), hy(g, y1) - hy(g, y0)}; return r; }
 static SDL_GPUSampleCount sc_of(int n) { return n >= 8 ? SDL_GPU_SAMPLECOUNT_8 : n >= 4 ? SDL_GPU_SAMPLECOUNT_4 : n >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1; }
 static int ms_ok(int n) {
     return SDL_GPUTextureSupportsSampleCount(dev, SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM, sc_of(n)) &&
@@ -111,41 +143,46 @@ static void ensure_buf(SDL_GPUTransferBuffer **b, u32 *cap, u32 need, SDL_GPUTra
     SDL_GPUTransferBufferCreateInfo ci = {use, n, 0};
     *b = SDL_CreateGPUTransferBuffer(dev, &ci); *cap = n;
 }
-static void release_ms(struct grt *g) {
-    if (g->src) SDL_ReleaseGPUTexture(dev, g->src); if (g->ms) SDL_ReleaseGPUTexture(dev, g->ms); if (g->zms) SDL_ReleaseGPUTexture(dev, g->zms);
-    g->src = g->ms = g->zms = NULL;
-}
-static int ensure_ms(struct grt *g, int n) {
-    if (n == g->n) return 1;
-    release_ms(g);
-    g->clr_all = 1;                                       /* depth moves between the 1x and multisampled textures */
-    g->n = n;
-    if (n == 1) return 1;
+static void rel(SDL_GPUTexture **t) { if (*t) SDL_ReleaseGPUTexture(dev, *t); *t = NULL; }
+static void release_cfg(struct grt *g) { rel(&g->src); rel(&g->ms); rel(&g->zms); rel(&g->hi[0]); rel(&g->hi[1]); rel(&g->zh); }
+static SDL_GPUTexture *mk(int w, int h, SDL_GPUTextureFormat f, SDL_GPUTextureUsageFlags u, int n) {
     SDL_GPUTextureCreateInfo ti = {0};
-    ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = g->w; ti.height = g->h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
-    ti.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
-    g->src = SDL_CreateGPUTexture(dev, &ti);
-    ti.sample_count = sc_of(n); ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-    g->ms = SDL_CreateGPUTexture(dev, &ti);
-    ti.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
-    g->zms = SDL_CreateGPUTexture(dev, &ti);
-    if (!g->src || !g->ms || !g->zms) {
-        fprintf(stderr, "[gpu] %dx multisample target failed (%s)\n", n, SDL_GetError());
-        release_ms(g); g->n = 0; return 0;
+    ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = w; ti.height = h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
+    ti.format = f; ti.usage = u; ti.sample_count = sc_of(n);
+    return SDL_CreateGPUTexture(dev, &ti);
+}
+/* the textures for n samples at hi-res size hw x hh; on failure the target falls back to 1 sample at its own size */
+static int ensure_cfg(struct grt *g, int n, int hw, int hh) {
+    if (n == g->n && hw == g->hw && hh == g->hh) return 1;
+    release_cfg(g);
+    g->clr_all = 1; g->hfresh = 1;                        /* depth and hi-res content start over */
+    g->n = n; g->hw = hw; g->hh = hh;
+    int hires = hw != g->w || hh != g->h;
+    if (n == 1 && !hires) return 1;
+    int W = hw, H = hh, ok = 1;
+    const SDL_GPUTextureFormat C = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM, D = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    ok &= !!(g->src = mk(g->w, g->h, C, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1));
+    if (hires) for (int i = 0; i < (n > 1 ? 2 : 1); i++) ok &= !!(g->hi[i] = mk(W, H, C, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, 1));
+    if (n > 1) { ok &= !!(g->ms = mk(W, H, C, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, n)); ok &= !!(g->zms = mk(W, H, D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, n)); }
+    else if (hires) ok &= !!(g->zh = mk(W, H, D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 1));
+    if (!ok) {
+        fprintf(stderr, "[gpu] %dx%d target with %dx MSAA failed (%s): drawing at 1x without MSAA\n", W, H, n, SDL_GetError());
+        release_cfg(g); g->n = 1; g->hw = g->w; g->hh = g->h; return 0;
     }
-    fprintf(stderr, "[gpu] %dx multisample target for %dx%d\n", n, g->w, g->h);
+    g->hcur = 0;
+    fprintf(stderr, "[gpu] %dx%d target for a %dx%d surface, %dx MSAA\n", W, H, g->w, g->h, n);
     return 1;
 }
-static struct grt *target_of(struct surf *t, int n) {
+static struct grt *target_of(struct surf *t, int n, int hw, int hh) {
     struct grt *g = t->grt;
     if (g && (g->w != t->w || g->h != t->h)) {
-        SDL_ReleaseGPUTexture(dev, g->c); if (g->z) SDL_ReleaseGPUTexture(dev, g->z); release_ms(g); free(g); g = t->grt = NULL;
+        rel(&g->c); rel(&g->z); release_cfg(g); free(g); g = t->grt = NULL;
     }
-    if (g) return ensure_ms(g, n) ? g : NULL;
-    g = calloc(1, sizeof *g); g->w = t->w; g->h = t->h; g->clr_all = 1; g->n = 1;
+    if (g) { ensure_cfg(g, n, hw, hh); return g; }
+    g = calloc(1, sizeof *g); g->w = t->w; g->h = t->h; g->clr_all = 1; g->n = 1; g->hw = t->w; g->hh = t->h;
     SDL_GPUTextureCreateInfo ti = {0};
     ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = t->w; ti.height = t->h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
-    ti.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    ti.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
     g->c = SDL_CreateGPUTexture(dev, &ti);
     ti.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
     g->z = SDL_CreateGPUTexture(dev, &ti);
@@ -154,7 +191,8 @@ static struct grt *target_of(struct surf *t, int n) {
         if (g->c) SDL_ReleaseGPUTexture(dev, g->c); if (g->z) SDL_ReleaseGPUTexture(dev, g->z); free(g); return NULL;
     }
     t->grt = g;
-    return ensure_ms(g, n) ? g : NULL;
+    ensure_cfg(g, n, hw, hh);
+    return g;
 }
 void gpu_clear_z(struct surf *t, int x0, int y0, int x1, int y1) {
     struct grt *g = t->grt; if (!g) return;
@@ -268,6 +306,54 @@ static SDL_GPUGraphicsPipeline *aux_pipeline(int n, int copy, int hasz) {
     return *slot;
 }
 static int zclear_pipeline_ok(void) { return aux_pipeline(1, 0, 1) != NULL; }
+/* full-screen passes of the hi-res path: one colour target (565, or BGRA8 for the window image), no depth or blending */
+static SDL_GPUGraphicsPipeline *simple_pipeline(SDL_GPUShader *f, SDL_GPUTextureFormat fmt) {
+    SDL_GPUVertexAttribute at[4] = {
+        {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(struct gvert, pos)}, {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(struct gvert, uv)},
+        {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(struct gvert, col)}, {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(struct gvert, spec)}};
+    SDL_GPUVertexBufferDescription vb = {0, sizeof(struct gvert), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0};
+    SDL_GPUColorTargetDescription ct = {0}; ct.format = fmt;
+    SDL_GPUGraphicsPipelineCreateInfo pi = {0};
+    pi.vertex_shader = vs; pi.fragment_shader = f; pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pi.vertex_input_state.vertex_buffer_descriptions = &vb; pi.vertex_input_state.num_vertex_buffers = 1;
+    pi.vertex_input_state.vertex_attributes = at; pi.vertex_input_state.num_vertex_attributes = 4;
+    pi.target_info.color_target_descriptions = &ct; pi.target_info.num_color_targets = 1;
+    SDL_GPUGraphicsPipeline *p = SDL_CreateGPUGraphicsPipeline(dev, &pi);
+    if (!p) fprintf(stderr, "[gpu] pipeline failed: %s\n", SDL_GetError());
+    return p;
+}
+static const float fs_tri[3][2] = {{-1, -1}, {3, -1}, {-1, 3}};
+static void fill_fs_tri(struct gvert *v) {          /* covers the whole target; depth 1 (z = w = 1) */
+    for (int i = 0; i < 3; i++) { memset(&v[i], 0, sizeof v[i]); v[i].pos[0] = fs_tri[i][0]; v[i].pos[1] = fs_tri[i][1]; v[i].pos[2] = 1; v[i].pos[3] = 1; }
+}
+static int hires_setup(void) {
+    p_hload = simple_pipeline(fs_hload, SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM); p_down = simple_pipeline(fs_down, SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM);
+    p_comp = simple_pipeline(fs_comp, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM);   /* SDL's GPU renderer has no RGB565 textures */
+    SDL_GPUBufferCreateInfo bi = {SDL_GPU_BUFFERUSAGE_VERTEX, 3 * sizeof(struct gvert), 0}; fsbuf = SDL_CreateGPUBuffer(dev, &bi);
+    SDL_GPUTransferBufferCreateInfo ti = {SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, 3 * sizeof(struct gvert), 0};
+    SDL_GPUTransferBuffer *tb = SDL_CreateGPUTransferBuffer(dev, &ti);
+    if (!p_hload || !p_down || !p_comp || !fsbuf || !tb) return 0;
+    fill_fs_tri(SDL_MapGPUTransferBuffer(dev, tb, false)); SDL_UnmapGPUTransferBuffer(dev, tb);
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev); SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+    SDL_GPUTransferBufferLocation src = {tb, 0}; SDL_GPUBufferRegion dst = {fsbuf, 0, 3 * sizeof(struct gvert)}; SDL_UploadToGPUBuffer(cp, &src, &dst, false);
+    SDL_EndGPUCopyPass(cp); SDL_SubmitGPUCommandBuffer(cb); SDL_ReleaseGPUTransferBuffer(dev, tb);
+    return 1;
+}
+/* one full-screen pass into target t (w x h): pipeline p, samplers, a uniform ivec4, scissor sc (NULL: all) */
+static void fs_pass(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *t, int w, int h, SDL_GPULoadOp load, SDL_GPUGraphicsPipeline *p,
+                    SDL_GPUTexture **tex, int ntex, const int u[8], const SDL_Rect *sc) {
+    SDL_GPUColorTargetInfo ct = {0}; ct.texture = t; ct.load_op = load; ct.store_op = SDL_GPU_STOREOP_STORE;
+    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &ct, 1, NULL);
+    SDL_GPUViewport vp = {0, 0, (float)w, (float)h, 0, 1}; SDL_SetGPUViewport(rp, &vp);
+    SDL_Rect all = {0, 0, w, h}; SDL_SetGPUScissor(rp, sc ? sc : &all);
+    SDL_GPUBufferBinding bb = {fsbuf, 0}; SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
+    SDL_BindGPUGraphicsPipeline(rp, p);
+    SDL_GPUTextureSamplerBinding tsb[3]; for (int i = 0; i < ntex; i++) { tsb[i].texture = tex[i]; tsb[i].sampler = smp; }
+    SDL_BindGPUFragmentSamplers(rp, 0, tsb, ntex);
+    SDL_PushGPUFragmentUniformData(cb, 0, u, 32);
+    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+    SDL_EndGPURenderPass(rp);
+}
 
 /* ---- the batch ---- */
 static struct gvert *verts; static size_t vcapn;
@@ -362,14 +448,15 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     if (!nv) return 1;
     /* one triangle covering the whole target at depth 1 (z = w = 1), for partial depth clears */
     int zclear_first = (int)nv;
-    { static const float cl[3][2] = {{-1, -1}, {3, -1}, {-1, 3}};
-      for (int i = 0; i < 3; i++) { memset(&verts[nv + i], 0, sizeof verts[0]); verts[nv + i].pos[0] = cl[i][0]; verts[nv + i].pos[1] = cl[i][1]; verts[nv + i].pos[2] = 1; verts[nv + i].pos[3] = 1; } }
+    fill_fs_tri(&verts[nv]);
     size_t nv_all = nv + 3;
-    int ns = samples_for(raster_msaa_samples());
-    struct grt *g = target_of(T, ns);
-    if (!g) return 0;
-    if (g->n != ns) ns = g->n = 1;                        /* multisample target failed: draw without */
+    int ns = samples_for(raster_msaa_samples()), HW, HH; target_size(W, H, &HW, &HH);
     if (ns > 1 && (!aux_pipeline(ns, 1, hasz) || (hasz && !aux_pipeline(ns, 0, 1)))) ns = 1;
+    struct grt *g = target_of(T, ns, HW, HH);
+    if (!g) return 0;
+    ns = g->n; HW = g->hw; HH = g->hh;                    /* what could be created */
+    int hires = HW != W || HH != H;
+    if (hires && g->hfresh) { rx0 = ry0 = 0; rx1 = W; ry1 = H; }   /* new hi-res image: load the whole surface */
     int rw = rx1 - rx0, rh = ry1 - ry0;
 
     /* textures that need (re)uploading */
@@ -417,7 +504,7 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
     { SDL_GPUTransferBufferLocation src = {upbuf, 0}; SDL_GPUBufferRegion dst = {vbuf, 0, vbytes}; SDL_UploadToGPUBuffer(cp, &src, &dst, false); }
     { SDL_GPUTextureTransferInfo src = {upbuf, vbytes, (Uint32)rw, (Uint32)rh};
-      SDL_GPUTextureRegion dst = {0}; dst.texture = ns > 1 ? g->src : g->c; dst.x = rx0; dst.y = ry0; dst.w = rw; dst.h = rh; dst.d = 1;
+      SDL_GPUTextureRegion dst = {0}; dst.texture = ns > 1 || hires ? g->src : g->c; dst.x = rx0; dst.y = ry0; dst.w = rw; dst.h = rh; dst.d = 1;
       SDL_UploadToGPUTexture(cp, &src, &dst, false); }
     for (int k = 0; k < ntup; k++) {
         struct gtex *gt = tup[k].g; Uint32 n = (Uint32)gt->w * gt->h;
@@ -429,22 +516,32 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     }
     SDL_EndGPUCopyPass(cp);
 
+    SDL_Rect rk = hrect(g, rx0, ry0, rx1, ry1);
+    int uu[8] = {W, H, HW, HH, 0, 0, 0, 0};
+    if (hires) {                                          /* hi-res: take over what the game's 2D code changed */
+        uu[4] = g->hfresh; SDL_GPUTexture *tx[2] = {g->src, g->c};
+        fs_pass(cb, g->hi[g->hcur], HW, HH, SDL_GPU_LOADOP_LOAD, p_hload, tx, 2, uu, &rk);
+        uu[4] = 0;
+        g->hfresh = 0;
+    }
+    SDL_GPUTexture *base = hires ? g->hi[g->hcur] : g->c;  /* the image this batch draws over */
     SDL_GPUColorTargetInfo ct = {0};
-    ct.texture = g->c; ct.load_op = SDL_GPU_LOADOP_LOAD; ct.store_op = SDL_GPU_STOREOP_STORE;
-    if (ns > 1) {                                         /* draw multisampled, resolve into the 1x target */
-        ct.texture = g->ms; ct.load_op = SDL_GPU_LOADOP_DONT_CARE; ct.store_op = SDL_GPU_STOREOP_RESOLVE; ct.resolve_texture = g->c;
+    ct.texture = base; ct.load_op = SDL_GPU_LOADOP_LOAD; ct.store_op = SDL_GPU_STOREOP_STORE;
+    if (ns > 1) {                                         /* draw multisampled, resolve into the 1x or the other hi-res image */
+        ct.texture = g->ms; ct.load_op = SDL_GPU_LOADOP_DONT_CARE; ct.store_op = SDL_GPU_STOREOP_RESOLVE;
+        ct.resolve_texture = hires ? g->hi[g->hcur ^ 1] : g->c;
     }
     SDL_GPUDepthStencilTargetInfo zt = {0};
-    zt.texture = ns > 1 ? g->zms : g->z; zt.load_op = g->clr_all ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; zt.clear_depth = 1;
+    zt.texture = ns > 1 ? g->zms : hires ? g->zh : g->z; zt.load_op = g->clr_all ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; zt.clear_depth = 1;
     zt.store_op = SDL_GPU_STOREOP_STORE; zt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; zt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &ct, 1, hasz ? &zt : NULL);
-    SDL_GPUViewport vpt = {0, 0, (float)W, (float)H, 0, 1}; SDL_SetGPUViewport(rp, &vpt);
+    SDL_GPUViewport vpt = {0, 0, (float)HW, (float)HH, 0, 1}; SDL_SetGPUViewport(rp, &vpt);
     SDL_GPUBufferBinding bb = {vbuf, 0}; SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
     g->clr_all = 0;
     if (ns > 1) {                                         /* every sample starts as the surface pixel */
         SDL_BindGPUGraphicsPipeline(rp, aux_pipeline(ns, 1, hasz));
-        SDL_GPUTextureSamplerBinding tsb = {g->src, smp}; SDL_BindGPUFragmentSamplers(rp, 0, &tsb, 1);
-        SDL_Rect sc = {0, 0, W, H}; SDL_SetGPUScissor(rp, &sc);
+        SDL_GPUTextureSamplerBinding tsb = {hires ? base : g->src, smp}; SDL_BindGPUFragmentSamplers(rp, 0, &tsb, 1);
+        SDL_Rect sc = {0, 0, HW, HH}; SDL_SetGPUScissor(rp, &sc);
         SDL_DrawGPUPrimitives(rp, 3, 1, zclear_first, 0);
     }
     if (hasz && g->nclr) {                               /* partial depth clears recorded by Viewport::Clear */
@@ -453,7 +550,7 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         struct gunif u = {0}; SDL_PushGPUFragmentUniformData(cb, 0, &u, sizeof u);
         for (int i = 0; i < g->nclr; i++) {
             int *r = g->clr[i];
-            SDL_Rect sc = {r[0], r[1], r[2] - r[0], r[3] - r[1]}; if (sc.w <= 0 || sc.h <= 0) continue;
+            SDL_Rect sc = hrect(g, r[0], r[1], r[2], r[3]); if (sc.w <= 0 || sc.h <= 0) continue;
             SDL_SetGPUScissor(rp, &sc);
             SDL_DrawGPUPrimitives(rp, 3, 1, zclear_first, 0);
         }
@@ -467,7 +564,7 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         SDL_GPUGraphicsPipeline *p = pipeline(&k); if (!p) continue;
         if (p != curp) { SDL_BindGPUGraphicsPipeline(rp, p); curp = p; }
         int cx0 = S->clx0 > 0 ? S->clx0 : 0, cy0 = S->cly0 > 0 ? S->cly0 : 0, cx1 = S->clx1 < W ? S->clx1 : W, cy1 = S->cly1 < H ? S->cly1 : H;
-        SDL_Rect sc = {cx0, cy0, cx1 - cx0, cy1 - cy0}; SDL_SetGPUScissor(rp, &sc);
+        SDL_Rect sc = hrect(g, cx0, cy0, cx1, cy1); SDL_SetGPUScissor(rp, &sc);
         struct gtex *gt = (S->tex && S->tc) ? S->tex->gtex : NULL;
         SDL_GPUTextureSamplerBinding tsb[2] = {{gt ? gt->t : dummy_tex, smp}, {gt ? gt->k : dummy_key, smp}};
         SDL_BindGPUFragmentSamplers(rp, 0, tsb, 2);
@@ -477,6 +574,12 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         SDL_DrawGPUPrimitives(rp, runs[r].count, 1, runs[r].first, 0);
     }
     SDL_EndGPURenderPass(rp);
+    if (hires) {                                          /* the 1x result: box-filtered hi-res image */
+        if (ns > 1) g->hcur ^= 1;
+        SDL_GPUTexture *tx[1] = {g->hi[g->hcur]}; SDL_Rect r1 = {rx0, ry0, rw, rh};
+        fs_pass(cb, g->c, W, H, SDL_GPU_LOADOP_LOAD, p_down, tx, 1, uu, &r1);
+    }
+    g->drawn_seq = present_seq;
 
     cp = SDL_BeginGPUCopyPass(cb);
     { SDL_GPUTextureRegion src = {0}; src.texture = g->c; src.x = rx0; src.y = ry0; src.w = rw; src.h = rh; src.d = 1;
@@ -491,5 +594,59 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         memcpy(dst, down + (size_t)y * rw * 2, (size_t)rw * 2);
     }
     SDL_UnmapGPUTransferBuffer(dev, downbuf);
+    return 1;
+}
+
+/* ---- hi-res presentation ---- */
+static SDL_GPUTexture *comp_out; static int comp_w, comp_h; static int comp_valid;
+/* Called once per presented frame, with the flipped surface (front) and the surface the frame was drawn into (back,
+ * which owns the GPU target). Returns the window image at k x the game's resolution, or NULL to present the game's
+ * frame as it is (1x, no 3D drawn this frame, CPU renderer, ...). */
+SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h) {
+    unsigned seq = present_seq++;
+    comp_valid = 0;
+    if (!gpu_active() || !dev || !front || !back || front->bpp != 16) return NULL;
+    struct grt *g = back->grt;
+    if (!g || (g->hw == g->w && g->hh == g->h) || g->drawn_seq != seq || g->w != front->w || g->h != front->h) return NULL;
+    int W = g->hw, H = g->hh;
+    if (!comp_out || comp_w != W || comp_h != H) {
+        rel(&comp_out);
+        comp_out = mk(W, H, SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, 1);
+        if (!comp_out) { fprintf(stderr, "[gpu] %dx%d window image failed: %s\n", W, H, SDL_GetError()); return NULL; }
+        comp_w = W; comp_h = H;
+    }
+    u32 bytes = AL((u32)g->w * g->h * 2);
+    ensure_buf(&upbuf, &upcap, bytes, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD);
+    u8 *up = upbuf ? SDL_MapGPUTransferBuffer(dev, upbuf, true) : NULL;
+    if (!up) return NULL;
+    for (int y = 0; y < g->h; y++) memcpy(up + (size_t)y * g->w * 2, G + front->data + (size_t)y * front->pitch, (size_t)g->w * 2);
+    SDL_UnmapGPUTransferBuffer(dev, upbuf);
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+    { SDL_GPUTextureTransferInfo src = {upbuf, 0, (Uint32)g->w, (Uint32)g->h};
+      SDL_GPUTextureRegion dst = {0}; dst.texture = g->src; dst.w = g->w; dst.h = g->h; dst.d = 1;
+      SDL_UploadToGPUTexture(cp, &src, &dst, true); }
+    SDL_EndGPUCopyPass(cp);
+    int u[8] = {g->w, g->h, W, H, 0, 0, 0, 0}; SDL_GPUTexture *tx[3] = {g->src, g->c, g->hi[g->hcur]};
+    fs_pass(cb, comp_out, W, H, SDL_GPU_LOADOP_DONT_CARE, p_comp, tx, 3, u, NULL);
+    if (!SDL_SubmitGPUCommandBuffer(cb)) return NULL;
+    comp_valid = 1; *w = W; *h = H;
+    return comp_out;
+}
+/* the last window image as ARGB8888 pixels (screenshots, and presenting without the GPU renderer); synchronous */
+int gpu_compose_read(u32 *out) {
+    if (!comp_valid || !comp_out) return 0;
+    u32 bytes = (u32)comp_w * comp_h * 4;
+    ensure_buf(&downbuf, &downcap, bytes, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD);
+    if (!downbuf) return 0;
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+    SDL_GPUTextureRegion src = {0}; src.texture = comp_out; src.w = comp_w; src.h = comp_h; src.d = 1;
+    SDL_GPUTextureTransferInfo dst = {downbuf, 0, (Uint32)comp_w, (Uint32)comp_h}; SDL_DownloadFromGPUTexture(cp, &src, &dst);
+    SDL_EndGPUCopyPass(cp);
+    SDL_GPUFence *fe = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
+    if (!fe) return 0;
+    SDL_WaitForGPUFences(dev, true, &fe, 1); SDL_ReleaseGPUFence(dev, fe);
+    const u8 *d = SDL_MapGPUTransferBuffer(dev, downbuf, false); memcpy(out, d, bytes); SDL_UnmapGPUTransferBuffer(dev, downbuf);
     return 1;
 }

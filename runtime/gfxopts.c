@@ -9,6 +9,7 @@
  * A cycler list is a packed multi-string ("OFF\0LOW\0HI\0\0", built by 0x475db0); its variable is the u32 index of
  * the selected entry. */
 #include "shim.h"
+#include <SDL3/SDL.h>
 
 extern int msaa_want, renderer_want;
 extern char game_root[];
@@ -19,12 +20,35 @@ static int msaa_index = -1;                      /* chosen setting (index into m
 #define MSAA_DEFAULT_CPU 0                       /*   off with the CPU renderer (it costs a lot of CPU there) */
 static int msaa_shown;                           /* value in the menu / in effect */
 static int msaa_override = -1;                   /* VIPER_MSAA, this run only, never saved */
+/* Screen Resolution > Custom (GPU renderer only): the game's own radios (640x480, 800x600, 1024x768) select its
+ * video_mode 2..4; we add a "Custom" radio on the same variable with the value 1. That is the game's 512x384 mode,
+ * which it never offers here (no such display mode), so the value is free. With Custom the game runs at 1024x768
+ * (the mode switch is redirected) and the 3D is drawn at the size typed into the box next to the radio. */
+#define VM_CUSTOM 1
+static int custom_on;                            /* video_mode is Custom (game's options.cfg / last options page) */
+static int game_mode = 4;                        /* the game's video_mode setting (1 = Custom) */
+static int custom_w, custom_h;                   /* the custom size (recomp.cfg `custom WxH`) */
+static int custom_override_w, custom_override_h; /* VIPER_RESOLUTION, this run only */
+static int building;                             /* inside the graphics page builder */
+extern int render_res_w, render_res_h;
+static u32 g_ctext, g_ebuf;
+#define EBUF_MAX 11                              /* characters the size box accepts */
+static int desktop_h(void);
+/* parse "1920x1440" or "1440"; any width is turned 4:3 from the height (the game's frames are 4:3) */
+static int parse_size(const char *v, int *w, int *h) {
+    int a = 0, b = 0;
+    if (sscanf(v, "%d%*[xX* ]%d", &a, &b) == 2) ; else if (sscanf(v, "%d", &b) == 1) a = 0; else return 0;
+    if (b < 240 || b > 4320) return 0;
+    *h = b; *w = (b * 4 + 2) / 3;
+    return 1;
+}
 static int renderer_index = 1;                   /* 0 CPU, 1 GPU (default; falls back to CPU without Vulkan) */
 static int renderer_shown;                       /* value the menu shows: CPU when the GPU is unavailable */
 int gpu_unavailable(void);
 static u32 g_var, g_list, g_label, g_recs;       /* guest memory for our controls */
 static u32 g_rvar, g_rlist, g_rlabel;
 static u32 page;
+static u32 live_page;                            /* the graphics page while Options is open (built .. saved) */
 
 static int index_of(int samples) { for (int i = 0; i < 4; i++) if (msaa_values[i] == samples) return i; return 0; }
 
@@ -37,6 +61,7 @@ static void cfg_load(void) {
         int v; char w[16];
         if (sscanf(line, "msaa %d", &v) == 1) msaa_index = index_of(v);
         if (sscanf(line, "renderer %15s", w) == 1) renderer_index = !strcmp(w, "gpu");
+        if (sscanf(line, "custom %15s", w) == 1) parse_size(w, &custom_w, &custom_h);
     }
     fclose(f);
 }
@@ -46,14 +71,18 @@ static void cfg_save(void) {
     fprintf(f, "# Settings of the recompiled build (not read by the original game)\n");
     if (msaa_index >= 0) fprintf(f, "msaa %d\n", msaa_values[msaa_index]);   /* only once chosen in the menu */
     fprintf(f, "renderer %s\n", renderer_index ? "gpu" : "cpu");
+    if (custom_h) fprintf(f, "custom %dx%d\n", custom_w, custom_h);
     fclose(f);
 }
 
-static void gfx_pre(void) { page = ecx; }
-static void make_record(u32 rec, u32 type, u32 x, u32 y, u32 text, u32 var, u32 style) {
+static void gfx_pre(void) { page = ecx; building = 1; }
+static void make_record_full(u32 rec, u32 type, u32 x, u32 y, u32 w, u32 h, u32 text, u32 a7, u32 var, u32 style) {
     u32 s_ecx = ecx; ecx = rec;
-    guest_call(0x408f30, 14, type, 0, x, y, 0, 0, text, 0, var, style, 0, 0, 0, 0);
+    guest_call(0x408f30, 14, type, 0, x, y, w, h, text, a7, var, style, 0, 0, 0, 0);
     ecx = s_ecx;
+}
+static void make_record(u32 rec, u32 type, u32 x, u32 y, u32 text, u32 var, u32 style) {
+    make_record_full(rec, type, x, y, 0, 0, text, 0, var, style);
 }
 static void add_records(u32 recs) {
     u32 s_ecx = ecx; ecx = page;
@@ -61,6 +90,7 @@ static void add_records(u32 recs) {
     ecx = s_ecx;
 }
 static void gfx_post(void) {
+    building = 0;
     if (!page) return;
     if (R32(page) != 0x4cb788) return;           /* not the normal graphics page (e.g. the no-3D-hardware warning) */
     W32(g_var, msaa_shown);                      /* the anti-aliasing in effect (see msaa_effective) */
@@ -81,6 +111,16 @@ static void gfx_post(void) {
     make_record(g_recs, 5, 0x1ed, 0x156, g_rlabel, 0, style);
     memcpy(G + g_recs + 56, G + 0x563828, 56);
     add_records(g_recs);
+    /* Screen Resolution: "Custom" radio under 1024 x 768 (radio 0x0c: text, value, &video_mode, style 8, as the game's)
+     * and the size box after it (edit 0x09 as the main menu's name box: w, h, 1, -(max+1), buffer, style 9) */
+    make_record_full(g_recs, 0xc, 0xc8, 0xaa, 0, 0, g_ctext, VM_CUSTOM, page + 0x18, 8);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
+    snprintf((char *)G + g_ebuf, EBUF_MAX + 1, "%dx%d", custom_w, custom_h);
+    make_record_full(g_recs, 9, 0x12a, 0xa8, 0x78, 0x10, 1, (u32)-(EBUF_MAX + 1), g_ebuf, 9);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
+    live_page = page;
     page = 0;
 }
 
@@ -90,11 +130,89 @@ static int msaa_effective(void) {
     if (msaa_index >= 0) return msaa_index;
     return renderer_want && !gpu_unavailable() ? MSAA_DEFAULT_GPU : MSAA_DEFAULT_CPU;
 }
+static int desktop_h(void) {                     /* height of the primary display's desktop mode, 0 if unknown */
+    static int h = -1;
+    if (h < 0) {
+        h = 0;
+        if (SDL_WasInit(SDL_INIT_VIDEO) || SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            const SDL_DisplayMode *m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+            if (m) h = m->h;
+        }
+    }
+    return h;
+}
+/* the size the 3D is drawn at: the custom size with Custom and the GPU renderer, else the game's own (0) */
+static void res_apply(void) {
+    int on = custom_on && renderer_want && !gpu_unavailable();
+    render_res_w = on ? (custom_override_h ? custom_override_w : custom_w) : 0;
+    render_res_h = on ? (custom_override_h ? custom_override_h : custom_h) : 0;
+}
+/* the resolution in effect (0 x 0: the game's own), for the window's initial size */
+void gfx_resolution(int *w, int *h) { res_apply(); *w = render_res_w; *h = render_res_h; }
+/* the window size for the Screen Resolution setting: the mode's size, or the custom size */
+void gfx_window_size(int *w, int *h) {
+    static const int mw[5] = {0, 512, 640, 800, 1024}, mh[5] = {0, 384, 480, 600, 768};
+    if (game_mode == VM_CUSTOM) {
+        *w = custom_override_h ? custom_override_w : custom_w; *h = custom_override_h ? custom_override_h : custom_h;
+    } else if (game_mode >= 2 && game_mode <= 4) { *w = mw[game_mode]; *h = mh[game_mode]; }
+    else { *w = 1024; *h = 768; }
+}
+/* hooks (calls routed through dispatch by tools/lift.py HOOKED_CALLS) */
+static u32 avail_arg;
+static void avail_pre(void) { avail_arg = R32(esp + 4); }
+static void avail_post(void) {                   /* Custom is an available mode, except to the page builder */
+    if (avail_arg == VM_CUSTOM && !building) eax = (eax & ~0xffu) | 1;
+}
+static void setmode_pre(void) {                  /* Custom runs the game at 1024x768 */
+    if (R32(esp + 4) != VM_CUSTOM) return;
+    W32(esp + 4, 4);
+    if (render_res_w) fprintf(stderr, "[gfxopts] video mode Custom: 1024x768, 3D at %dx%d\n", render_res_w, render_res_h);
+    else fprintf(stderr, "[gfxopts] video mode Custom: 1024x768 (the custom size needs the GPU renderer)\n");
+}
+/* take the page's video_mode and (if use_box) the size box; the window follows when either changed (a size set by
+ * hand stays until then) */
+static void take_page(u32 pg, int use_box) {
+    int old_mode = game_mode, old_w = custom_w, old_h = custom_h;
+    game_mode = R32(pg + 0x18);
+    custom_on = game_mode == VM_CUSTOM;
+    char t[EBUF_MAX + 1]; memcpy(t, G + g_ebuf, EBUF_MAX); t[EBUF_MAX] = 0;
+    int w, h;
+    if (use_box && parse_size(t, &w, &h) && (w != custom_w || h != custom_h)) { custom_w = w; custom_h = h; custom_override_h = 0; cfg_save(); }
+    res_apply();
+    if (game_mode != old_mode || (custom_on && (custom_w != old_w || custom_h != old_h))) {
+        if (getenv("VIPER_GFXDBG")) fprintf(stderr, "[gfxopts] video_mode %d, size box \"%s\"\n", game_mode, t);
+        extern void sdl_window_follow(void); sdl_window_follow();
+    }
+}
+static void save_pre(void) { take_page(ecx, 1); live_page = 0; }   /* the options page closes */
+/* while Options is open: a radio click applies at once; the size box once typing paused for a second, or on Enter
+ * (typing "1600x1200" passes through "1600", itself a valid height) */
+static void poll_page(void) {
+    if (!live_page || R32(live_page) != 0x4cb788) return;
+    static char last[EBUF_MAX + 1]; static u64 changed_at; static unsigned enters;
+    extern unsigned sdl_enter_count;
+    char t[EBUF_MAX + 1]; memcpy(t, G + g_ebuf, EBUF_MAX); t[EBUF_MAX] = 0;
+    u64 now = SDL_GetTicks();
+    if (strcmp(t, last)) { strcpy(last, t); changed_at = now; }
+    int box = (changed_at && now - changed_at >= 1000) || enters != sdl_enter_count;
+    if (box) changed_at = 0;
+    enters = sdl_enter_count;
+    if ((int)R32(live_page + 0x18) != game_mode || box) take_page(live_page, box);
+}
+/* video_mode from the game's own options.cfg */
+static void read_game_mode(void) {
+    char p[1200]; snprintf(p, sizeof p, "%s/Config/options.cfg", game_root);
+    FILE *f = fopen(p, "r"); if (!f) return;
+    char line[256]; int v;
+    while (fgets(line, sizeof line, f)) if (sscanf(line, "video_mode %d", &v) == 1) { game_mode = v; custom_on = v == VM_CUSTOM; }
+    fclose(f);
+}
 static void msaa_apply(void) { msaa_shown = msaa_effective(); msaa_want = msaa_values[msaa_shown]; if (g_var) W32(g_var, msaa_shown); }
 
 /* called once per presented frame */
 void gfxopts_poll(void) {
     if (!g_var) return;
+    poll_page();
     u32 v = R32(g_var);
     if (v < 4 && (int)v != msaa_shown) {         /* only a change made in the menu is saved */
         msaa_index = v; msaa_override = -1; msaa_apply();
@@ -105,7 +223,8 @@ void gfxopts_poll(void) {
         renderer_index = renderer_shown = r; renderer_want = r;
         cfg_save();
     }
-    if (msaa_effective() != msaa_shown) msaa_apply();   /* default follows the renderer */
+    if (msaa_effective() != msaa_shown) msaa_apply();   /* defaults follow the renderer */
+    res_apply();                                 /* follows the renderer */
 }
 
 void gfxopts_init(void) {
@@ -116,8 +235,15 @@ void gfxopts_init(void) {
     if (e) renderer_index = !strcmp(e, "gpu");
     renderer_want = renderer_index;
 
+    read_game_mode();
+    if (!custom_h) { int dh = desktop_h(); custom_h = dh >= 480 ? dh : 1440; custom_w = (custom_h * 4 + 2) / 3; }
+    e = getenv("VIPER_RESOLUTION");              /* custom size for this run (WxH or height); not saved */
+    if (e && !parse_size(e, &custom_override_w, &custom_override_h)) fprintf(stderr, "[gfxopts] VIPER_RESOLUTION=%s: not a size\n", e);
     g_var = gh_alloc(4, 1);
     msaa_apply();
+    res_apply();
+    g_ctext = gh_alloc(16, 1); strcpy((char *)G + g_ctext, "Custom");
+    g_ebuf = gh_alloc(EBUF_MAX + 4, 1);
     static const char list[] = "OFF\0" "2X\0" "4X\0" "8X\0";   /* + the final empty string from the literal's NUL */
     g_list = gh_alloc(sizeof list + 1, 1); memcpy(G + g_list, list, sizeof list);
     g_label = gh_alloc(32, 1); strcpy((char *)G + g_label, "Anti-aliasing");
@@ -127,4 +253,7 @@ void gfxopts_init(void) {
     g_rlabel = gh_alloc(16, 1); strcpy((char *)G + g_rlabel, "Renderer");
     g_recs = gh_alloc(2 * 56, 1);
     rt_hook(0x47d900, gfx_pre, gfx_post);
+    rt_hook(0x44f4c0, avail_pre, avail_post);
+    rt_hook(0x448c10, setmode_pre, NULL);
+    rt_hook(0x47e550, save_pre, NULL);
 }

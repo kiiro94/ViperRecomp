@@ -127,24 +127,35 @@ The player instructions in [README-Windows.txt](README-Windows.txt) ship in the 
 
 ## In-game settings
 
-The recompilation adds two controls to Options > Graphics. They are saved in `Viper Racing/Config/recomp.cfg`, which the
-original game does not read.
+The recompilation adds these controls to Options > Graphics. They are saved in `Viper Racing/Config/recomp.cfg`, which
+the original game does not read (the Screen Resolution choice itself stays in the game's own `options.cfg`).
 
 - *Renderer*: GPU (default) or CPU. GPU draws the 3D scenes with Vulkan through SDL3. Without a working Vulkan driver
   the game falls back to CPU, and the menu shows CPU.
 - *Anti-aliasing* (MSAA): OFF / 2X / 4X / 8X, with either renderer. Until you pick a value it follows the renderer in
   use: 4X with GPU, OFF with CPU. On the GPU any setting costs little (if the device lacks a sample count, the nearest
   supported one is used). On the CPU, higher settings need more cores; 8X is meant for CPUs with 8 or more cores.
+- *Screen Resolution > Custom*: a fourth choice next to the game's 640 x 480, 800 x 600 and 1024 x 768, with a box
+  for the size: click at the end of the text, delete it with Backspace and type e.g. `1920x1440` (or just the height,
+  `1440`). The game then runs at 1024 x 768 and, with the GPU renderer, draws the 3D scenes at your size; menus and
+  the HUD stay at the game's resolution, upscaled. Only 4:3 for now: the width is always taken from the height (typing
+  `1920x1080` gives 1440x1080). The size applies when you press Enter or stop typing for a second; it starts as your
+  screen's height (1920x1440 on a 1440-line screen). Screenshots taken with `VIPER_SHOT` are saved at that size. With the CPU renderer Custom is
+  plain 1024 x 768.
+- *Window size*: the window follows Screen Resolution: 640 x 480 gives a 640x480 window, Custom a window of the custom
+  size, at start and as soon as you change the setting (shrunk to fit the screen if needed). The window cannot be
+  resized by hand.
 
 ## Options (environment variables)
 
 | Variable | Effect |
 |---|---|
-| `VIPER_SCALE=k` | initial window scale (default 2) |
+| `VIPER_SCALE=k` | window size, k times the game's mode, instead of following Screen Resolution |
 | `VIPER_NOSOUND=1` | no audio |
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
 | `VIPER_RENDERER=cpu` / `gpu` | renderer for this run, overriding the saved setting (not saved) |
 | `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
+| `VIPER_RESOLUTION=1920x1440` | Custom size for this run, overriding the saved one (not saved); applies when Custom is selected |
 | `VIPER_THREADS=n` | CPU renderer worker threads (default: cores - 1) |
 | `VIPER_PROF=1` | print the frame rate every 100 frames |
 | `VIPER_FFLOG=1` | print force-feedback forces and rumble levels |
@@ -169,7 +180,7 @@ These run on Linux.
 - Differential test of the translated code against the original instructions, run in the Unicorn emulator
   (needs `.venv/bin/pip install unicorn`; see `tests/difftest.py`).
 - `VIPER_RENDERER=gpu VIPER_GPU_COMPARE=1` draws every batch with both renderers and prints how many pixels differ.
-  `VIPER_GPU_DUMP=worst:<dir>` saves `cpu.ppm`, `gpu.ppm` and `diff.ppm` of the worst batch so far
+  Comparison runs at the game's own resolution. `VIPER_GPU_DUMP=worst:<dir>` saves `cpu.ppm`, `gpu.ppm` and `diff.ppm` of the worst batch so far
   (`<n>:<dir>` for batch n); add `VIPER_GPU_PROBE=auto` to list the triangles covering the most-different pixel.
   To test without a GPU, use Mesa's software Vulkan driver:
   `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`.

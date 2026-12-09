@@ -114,7 +114,9 @@ static void tex_prepare(struct surf *t) {
 #include <unistd.h>
 static struct rstate cur_st;
 static struct msbuf *ms_get(struct surf *t);
+int raster_gpu_compare(void);
 static int gpu_cmp_on(void) { static int v = -1; if (v < 0) v = getenv("VIPER_GPU_COMPARE") != NULL; return v; }
+int raster_gpu_compare(void) { return gpu_cmp_on(); }
 static void capture_state(void) {
     struct rstate *S = &cur_st; memset(S, 0, sizeof *S);
     S->T = T; S->Z = Z; if (!T) return; S->tpf = tpf;

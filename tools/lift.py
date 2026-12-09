@@ -23,6 +23,9 @@ CC = {'e': 'ZF', 'z': 'ZF', 'ne': '!ZF', 'nz': '!ZF', 'l': 'SF!=OF', 'nge': 'SF!
       'a': '(!CF&&!ZF)', 'nbe': '(!CF&&!ZF)', 's': 'SF', 'ns': '!SF', 'o': 'OF', 'no': '!OF', 'p': 'PF', 'pe': 'PF',
       'np': '!PF', 'po': '!PF'}
 JCC = {'j' + k for k in CC}
+# Direct calls to these go through dispatch() so the runtime can hook them (rt_hook), see runtime/gfxopts.c:
+# 0x44f4c0 video mode available?, 0x448c10 set video mode, 0x47e550 save the graphics options.
+HOOKED_CALLS = {0x44f4c0, 0x448c10, 0x47e550}
 FPSRC = {0: 'add', 1: 'mul', 4: 'sub', 5: 'subr', 6: 'div', 7: 'divr'}
 
 
@@ -275,7 +278,8 @@ class Lifter:
             if ops[0].type == X.X86_OP_IMM:
                 t = ops[0].imm
                 e(f'esp -= 4; W32(esp, 0x{nxt:x}u);')
-                if t in self.funcs: e(f'f_{t:x}(); if (RA != 0x{nxt:x}u) goto UNWIND;')
+                if t in HOOKED_CALLS: e(f'dispatch(0x{t:x}u); if (RA != 0x{nxt:x}u) goto UNWIND;')
+                elif t in self.funcs: e(f'f_{t:x}(); if (RA != 0x{nxt:x}u) goto UNWIND;')
                 else: raise Unimpl('call to non-function')
             else:
                 e(f'{{ u32 t_ = {self.rd(ops[0], 4)}; esp -= 4; W32(esp, 0x{nxt:x}u); dispatch(t_); if (RA != 0x{nxt:x}u) goto UNWIND; }}')
