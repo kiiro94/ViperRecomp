@@ -37,7 +37,7 @@ Setup
 Playing
 -------
 
-- The game opens in a resizable window. Menus use the mouse; default driving keys are the arrow keys, Space resets the car.
+- The game opens in a window sized by Options > Graphics > Screen Resolution. Menus use the mouse; default driving keys are the arrow keys, Space resets the car.
 - Anti-aliasing: Options > Graphics > Anti-aliasing (OFF / 2X / 4X / 8X). Higher settings smooth edges more. Until
   you pick a value it is 4X with the GPU renderer and OFF with the CPU renderer. With the GPU renderer any setting is
   fine; with the CPU renderer they need more CPU, and 8X is meant for CPUs with 8 or more cores.
@@ -52,8 +52,9 @@ Playing
   start and as soon as you change it (a typed Custom size applies on Enter or after a second); shrunk to fit your
   screen if needed. The window cannot be resized by hand.
 - With Custom or fullscreen the race view also fills the black bar behind the top HUD.
-- Frame rate (Options > Graphics): 62 is the original; SYNC follows your monitor's refresh rate (vsync); MAX has
-  no limit. The game runs at the same speed either way.
+- Frame rate (Options > Graphics): 62 is the original; SYNC (the default) follows your monitor's refresh rate (vsync); MAX has
+  no limit. The game runs at the same speed either way; at SYNC and MAX cars move smoothly at your monitor's rate.
+- FPS counter (Options > Graphics): ON shows the frames per second at the top right during races.
 - Fullscreen: Options > Graphics > Fullscreen, or Alt+Enter at any time. Borderless (the whole monitor at the
   desktop's resolution). In fullscreen the game always renders at your monitor's resolution; Screen Resolution and
   the Custom size only apply in a window.
@@ -77,6 +78,7 @@ Options are environment variables. Set them in a command prompt before starting,
   VIPER_RENDERER=gpu    renderer for this run only (cpu or gpu), overriding the Options setting
   VIPER_FULLSCREEN=1    fullscreen for this run (0 or 1)
   VIPER_FPS=uncapped    frame rate for this run (62, vsync or uncapped)
+  VIPER_VARSTEP=0       at SYNC/MAX, keep the original fixed 16 ms physics steps
   VIPER_RESOLUTION=2560x1440  Custom size for this run only (when Custom is selected)
   VIPER_PROF=1          print the frame rate
 

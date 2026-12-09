@@ -430,3 +430,42 @@
 - Debugging aids used: a page-protection write watch (mprotect + single-step, host RIP -> lifted function name via
   addr2line, guest return addresses from the guest stack) found 0x50d440 (view matrix) <- 0x44e100 <- camera
   0x53de48 <- snapshot (0x425bd0) <- 0x421370. Script: VIPER_SCRIPT_MS=1 times VIPER_SCRIPT/VIPER_EXIT_AFTER in ms.
+
+## Variable physics steps (default at SYNC/MAX since 2026-12-09; VIPER_VARSTEP=0 turns them off)
+- Only at SYNC/MAX and in normal racing. 0x422ab0 still computes the 16 ms grid steps (N); its result is replaced by
+  one step per frame of the frame's real length (2..16 ms; longer frames split, at most 4). The physics reads its
+  step from float constants in .rdata, set to that length during the steps and restored before the camera call:
+  0.016 at 0x4c8f88 0x4c9108 0x4c9580 0x4c9944 0x4c99cc 0x4c9d14; 62.5 at 0x4c9830 0x4c9940 0x4c99d0 0x4c9cb4
+  0x4c9cc8; 0.008 at 0x4c9c5c; 31.25 at 0x4c8d64.
+  Also step constants the compiler pre-multiplied: 0.128 = 8 dt at 0x4c99dc (clutch travel per step in the gearbox
+  state machine 0x43ffc0, gearbox at car+0xc98, clutch car+0xcf8: shifts took ~34 ms instead of 160-257 ms at MAX),
+  0.512 = 32 dt / 0.256 = 16 dt at 0x4c91c4 / 0x4c91c8 (ramps in 0x4330c0). Ambiguous and left alone: 0.4 / 2.5 /
+  12.5 (0x4c8da0 0x4c8dd0 0x4c8e8c 0x4c8e90 0x4c9138 0x4c9148 0x4c96cc 0x4c983c 0x4c9ca8). Left alone: 0x4c8ae0/e4 (0x422ab0), 0x4c8b20 (race clock
+  0x425ae0 = counter * 0.016), 0x4c8cac (replay seek 0x426950/0x426fb0), 0x4c8634 (0x40e510).
+  One `push 0x3c83126f` (0.016f as an argument, 0x4408e3) is lifted as a read of 0x4c99cc (PUSH_FROM_MEM, lift.py).
+- The step counter [0x50bc3c] (race clock, replay recording 0x427320 writes only when its slot changes) is kept
+  on the grid: each variable step sees base + N*i/n (hook on 0x4212a0, now in HOOKED_CALLS), after the loop base + N.
+- The camera controller runs on its own regular 16 ms clock (accumulator of real time), not on the grid steps:
+  0x422ab0's grid steps are seen at irregular tick times (13.7-19.1 ms apart), and blending on them jittered
+  (user report). Between controller steps the camera is interpolated relative to the followed car, alpha =
+  accumulator / 16 ms. Measured per-frame jitter (p95, residual from the neighbouring frames): car in view
+  0.71 -> 0.08 mm, camera path 21 -> 1.3 mm (about the car body's own).
+- Minimum variable step 0.5 ms: with 2 ms the car moved only every 3rd frame at ~530 fps (uneven motion).
+- Measured (Sunset Mesa, MAX, offscreen GPU): speed vs race clock matches 62 within 1-2 mph until the car leaves
+  the road; per-step speed (distance / step length) changes 0.1% step to step, so the motion is continuous.
+  Not checked: AI over a full lap, replays and ghosts recorded with it, sound, collisions, other tracks.
+- Input at SYNC/MAX (camera.c, 0x43b720 and 0x4452c0 in HOOKED_CALLS): the frame loop 0x4022e0 calls 0x425c70 per
+  frame, which runs the input mapping 0x43b720(dt) with dt = race-clock advance clamped to 0.01..0.25 (most frames
+  got the 0.01 floor at high frame rates: keyboard steering ramps ran ~80% fast at 144). 0x43b720 polls the
+  controllers (0x4452c0 with flag 1) only every 1/18 s of that dt: ~15 times a second at 62 fps, so analog steering
+  (global 0x50c878 -> 0x43bdf0 -> rate limit 0x433530, 0.24 per call -> car+0x500, front wheel angle car+0x630/
+  +0x7d4) moved in steps. Now dt = real time since the previous call and the controllers are read on every call.
+  Measured with a virtual pad sweeping the stick: wheel angle changes 15/s at 62, 154/s at 155 drawn fps.
+  Note: at MAX the tick thread (camera calls) ran 465/s while the main thread drew 155 fps; logs per camera call
+  count ticks, not drawn frames.
+- Sound at SYNC/MAX (camera.c): the sound engine update 0x46ec50 (tick-list function pointer [0x4e00ac], tick
+  thread) advances voices per call (engine start, envelopes, engine loop) and mixes ahead (0x471750, ~80 ms lead,
+  0x200-byte chunks). Once per tick, it ran hundreds of times a second at MAX: engine start short, countdown beeps
+  weak/missing, and 33 discontinuities in 3 s of engine loop (max step 2199-3058 vs 607 at 62). Now it runs once
+  per 16 ms of real time (own accumulator; skipped calls are a plain ret): race-start envelope and beep timing
+  match 62, 0 discontinuities (max step 625-687). Measured with VIPER_WAV + SDL_AUDIO_DRIVER=dummy.

@@ -23,6 +23,27 @@ static void set_presentation(int lw, int lh, int ox, int cw, int fw, int fh) {
     pres_lw = lw; pres_lh = lh; pres_ox = ox; pres_cw = cw; pres_fw = fw; pres_fh = fh;
 }
 static u64 frames;
+/* FPS counter, top right during a race: frames presented per second, updated twice a second. Drawn in the window's
+ * logical coordinates with SDL's debug font, scaled with the image height (about 2.5% of it). */
+static void fps_counter(void) {
+    static u64 n, t0; static char text[16];
+    u64 t = SDL_GetTicksNS(); n++;
+    if (!t0) t0 = t;
+    if (t - t0 >= 500000000ull) { snprintf(text, sizeof text, "%.0f FPS", n * 1e9 / (double)(t - t0)); n = 0; t0 = t; }
+    extern int camera_racing(void);
+    extern int gfx_fps_counter(void);
+    if (!gfx_fps_counter() || !camera_racing() || !text[0]) return;   /* setting on, and a race (its camera) runs */
+    float sc = pres_lh / 400.0f; if (sc < 1) sc = 1;
+    float w = (float)strlen(text) * SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * sc, m = 6 * sc;
+    float x = (pres_lw - w - m) / sc, y = m / sc;
+    SDL_SetRenderScale(ren, sc, sc);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+    SDL_RenderDebugText(ren, x + 1, y + 1, text);
+    SDL_SetRenderDrawColor(ren, 255, 230, 64, 255);
+    SDL_RenderDebugText(ren, x, y, text);
+    SDL_SetRenderScale(ren, 1, 1);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+}
 static int shot_at; static char shot_file[512]; static u64 exit_after;
 static int wshot_at; static char wshot_file[512];   /* what the window renderer drew (SDL_RenderReadPixels) */
 
@@ -303,6 +324,7 @@ void present_hook(struct surf *f) {
     SDL_RenderClear(ren);
     SDL_RenderTexture(ren, hires_frame ? htex : tex, NULL, NULL);
     frames++;
+    fps_counter();
     { extern double prof_raster; static double last; static struct timespec t0; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
       if (getenv("VIPER_PROF") && frames % 100 == 0) { double el = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
         if (t0.tv_sec) fprintf(stderr, "[prof] frame %llu: %.1f fps, raster %.0f%%\n", (unsigned long long)frames, 100 / el, 100 * (prof_raster - last) / el);

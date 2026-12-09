@@ -25,7 +25,10 @@ CC = {'e': 'ZF', 'z': 'ZF', 'ne': '!ZF', 'nz': '!ZF', 'l': 'SF!=OF', 'nge': 'SF!
 JCC = {'j' + k for k in CC}
 # Direct calls to these go through dispatch() so the runtime can hook them (rt_hook), see runtime/gfxopts.c:
 # 0x44f4c0 video mode available?, 0x448c10 set video mode, 0x47e550 save the graphics options.
-HOOKED_CALLS = {0x44f4c0, 0x448c10, 0x47e550, 0x421370, 0x422ab0}
+HOOKED_CALLS = {0x44f4c0, 0x448c10, 0x47e550, 0x421370, 0x422ab0, 0x4212a0, 0x43b720, 0x4452c0}
+# push-immediate operands read from guest memory instead (so the runtime can change them): insn -> address.
+# 0x4408e3 pushes the 16 ms physics step (0.016f) as an argument; 0x4c99cc holds the same constant (runtime/camera.c).
+PUSH_FROM_MEM = {0x4408e3: 0x4c99cc}
 FPSRC = {0: 'add', 1: 'mul', 4: 'sub', 5: 'subr', 6: 'div', 7: 'divr'}
 
 
@@ -131,6 +134,8 @@ class Lifter:
             e(self.wr(ops[0], v if ops[0].size == 4 else f'(u16){v}'))
         elif m == 'lea':
             e(self.wr(ops[0], self.addr(ops[1])))
+        elif m == 'push' and i.address in PUSH_FROM_MEM:
+            e(f'{{ u32 v = R32(0x{PUSH_FROM_MEM[i.address]:x}u); esp -= 4; W32(esp, v); }}')
         elif m == 'push':
             e(f'{{ u32 v = {self.rd(ops[0], 4) if ops[0].type != X.X86_OP_IMM else "0x%xu" % (ops[0].imm & 0xffffffff)}; esp -= 4; W32(esp, v); }}')
         elif m == 'pop':
