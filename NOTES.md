@@ -383,3 +383,15 @@
   monitor size; offscreen's display is 1024x768). Script action `wkey:SCANCODE[,alt]` injects SDL key events
   (SDL_Event must be memset: `= {0}` zeroes only the union's first member, the first injected event carried a
   garbage `repeat`).
+
+## Race view behind the top HUD (2026-12-09)
+- The race view is a full-width viewport 1024x704 at y 64 (the mirror is 204x51 at 410,64). gpu.c detects it per
+  flush (full width, top edge 1..H/8, reaching the bottom: g->band = its top) and, with a hi-res target only, draws
+  it and its colour clear (hload mode 3) up to the top. The game's projection already covers the band (clip
+  y 0.6875/1.375 of a 1024x704 view): the geometry above is sent anyway, like the widescreen sides.
+- Presentation (comp.frag): rows above the band show the hi-res image where band_mask() says the game's pixel is
+  background: black (0) and 4-connected through black to the band's edges (flood fill on the CPU per presented
+  frame, uploaded as an R8 texture). HUD art, including black details enclosed by it, stays. g->band is reset after
+  each compose, so screens without the race view keep their strip.
+- At the game's own resolutions (no hi-res target) nothing changes. RX 7800 XT 3440x1440 4x MSAA: 62 fps, raster
+  15-17% (was 14-15%).

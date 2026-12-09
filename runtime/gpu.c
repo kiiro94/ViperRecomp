@@ -26,7 +26,11 @@
  * Widescreen (a custom size wider than 4:3): the surface maps to the centre of the hi-res image (x -> ox + x * cw / w,
  * same scale vertically). Batches whose clip rectangle spans the surface's full width (the race view, not the mirror)
  * are clipped to the whole hi-res width instead, so the geometry the game sends beyond its 4:3 view fills the sides
- * (hor+); full-width colour and depth clears extend to the sides too. */
+ * (hor+); full-width colour and depth clears extend to the sides too.
+ * The band above the race view: the race view is a full-width viewport that starts below the top HUD's strip
+ * (1024x704 at y 64) and reaches the bottom; with a hi-res image it is also drawn up to the top (its clears too), and
+ * at presentation the band shows it wherever the game's strip is background: black pixels connected to the band's
+ * edges (band_mask, computed from the frame), so the HUD panels and their own black details stay. */
 #include "raster.h"
 #include <SDL3/SDL.h>
 #include <stddef.h>
@@ -37,6 +41,7 @@ static int renderer_on;                                /* applied value */
 static int gpu_failed;
 static SDL_GPUDevice *dev;
 static SDL_GPUShader *vs, *fs, *fs_copy, *fs_hload, *fs_down, *fs_comp;
+static SDL_GPUTexture *band_tex; static int band_tw, band_th;   /* the band mask (R8), see gpu_compose */
 static SDL_GPUGraphicsPipeline *p_hload, *p_down, *p_comp;
 static SDL_GPUBuffer *fsbuf;                          /* one full-screen triangle, for passes outside a batch */
 static unsigned present_seq;                          /* counts presented frames */
@@ -47,7 +52,7 @@ static SDL_GPUBuffer *vbuf; static u32 vcap;
 
 struct gtex { SDL_GPUTexture *t, *k; int w, h; u32 ver; int has_key; };
 #define MAXCLR 16
-struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms, *hi[2], *zh; int w, h, n, hw, hh, ox, cw, hcur, hfresh; unsigned drawn_seq;
+struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms, *hi[2], *zh; int w, h, n, hw, hh, ox, cw, band, hcur, hfresh; unsigned drawn_seq;
              int nclr, clr_all; int clr[MAXCLR][4]; int ncc; int cc[MAXCLR][5]; };
 
 struct gvert { float pos[4], uv[2], col[4], spec[4]; };
@@ -82,7 +87,7 @@ static int gpu_init(void) {
     si.num_uniform_buffers = 1;
     si.code = (const Uint8 *)hload_frag_spv; si.code_size = sizeof hload_frag_spv; si.num_samplers = 2; fs_hload = SDL_CreateGPUShader(dev, &si);
     si.code = (const Uint8 *)down_frag_spv; si.code_size = sizeof down_frag_spv; si.num_samplers = 1; fs_down = SDL_CreateGPUShader(dev, &si);
-    si.code = (const Uint8 *)comp_frag_spv; si.code_size = sizeof comp_frag_spv; si.num_samplers = 3; fs_comp = SDL_CreateGPUShader(dev, &si);
+    si.code = (const Uint8 *)comp_frag_spv; si.code_size = sizeof comp_frag_spv; si.num_samplers = 4; fs_comp = SDL_CreateGPUShader(dev, &si);
     SDL_GPUSamplerCreateInfo sci = {0};
     sci.min_filter = sci.mag_filter = SDL_GPU_FILTER_NEAREST; sci.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     sci.address_mode_u = sci.address_mode_v = sci.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
@@ -127,10 +132,13 @@ static void target_size(int w, int h, int *hw, int *hh, int *cw) {
 static int hx(const struct grt *g, int x) { return g->ox + (int)(((long long)x * g->cw + g->w / 2) / g->w); }
 static int hy(const struct grt *g, int y) { return (int)(((long long)y * g->hh + g->h / 2) / g->h); }
 static SDL_Rect hrect(const struct grt *g, int x0, int y0, int x1, int y1) { SDL_Rect r = {hx(g, x0), hy(g, y0), hx(g, x1) - hx(g, x0), hy(g, y1) - hy(g, y0)}; return r; }
-/* the same, but a rectangle spanning the surface's full width spans the whole hi-res width (widescreen sides) */
+/* the same, but a rectangle spanning the surface's full width spans the whole hi-res width (widescreen sides), and
+ * the race view's rectangle (full width, from the band down to the bottom) also covers the band */
+static int is_view(const struct grt *g, int x0, int y0, int x1, int y1) { return g->band && x0 <= 0 && x1 >= g->w && y0 == g->band && y1 >= g->h; }
 static SDL_Rect hrect_ext(const struct grt *g, int x0, int y0, int x1, int y1) {
     SDL_Rect r = hrect(g, x0, y0, x1, y1);
     if (x0 <= 0 && x1 >= g->w) { r.x = 0; r.w = g->hw; }
+    if (is_view(g, x0, y0, x1, y1)) { r.h += r.y; r.y = 0; }
     return r;
 }
 static SDL_GPUSampleCount sc_of(int n) { return n >= 8 ? SDL_GPU_SAMPLECOUNT_8 : n >= 4 ? SDL_GPU_SAMPLECOUNT_4 : n >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1; }
@@ -222,7 +230,7 @@ void gpu_clear_z(struct surf *t, int x0, int y0, int x1, int y1) {
 /* a colour clear of the surface (Viewport::Clear): full-width rectangles also clear the hi-res image's side columns
  * (the centre takes the cleared surface pixels at the next batch as usual) */
 void gpu_clear_c(struct surf *t, int x0, int y0, int x1, int y1, u32 pix) {
-    struct grt *g = t->grt; if (!g || !g->ox || x0 > 0 || x1 < g->w) return;
+    struct grt *g = t->grt; if (!g || (!g->ox && !g->band) || x0 > 0 || x1 < g->w) return;
     if (y0 < 0) y0 = 0; if (y1 > g->h) y1 = g->h; if (y0 >= y1) return;
     if (g->ncc == MAXCLR) g->ncc = MAXCLR - 1;               /* keep the latest */
     int *r = g->cc[g->ncc++]; r[0] = 0; r[1] = y0; r[2] = g->w; r[3] = y1; r[4] = (int)(pix & 0xffff);
@@ -372,7 +380,7 @@ static void fs_pass(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *t, int w, int h, S
     SDL_Rect all = {0, 0, w, h}; SDL_SetGPUScissor(rp, sc ? sc : &all);
     SDL_GPUBufferBinding bb = {fsbuf, 0}; SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
     SDL_BindGPUGraphicsPipeline(rp, p);
-    SDL_GPUTextureSamplerBinding tsb[3]; for (int i = 0; i < ntex; i++) { tsb[i].texture = tex[i]; tsb[i].sampler = smp; }
+    SDL_GPUTextureSamplerBinding tsb[4]; for (int i = 0; i < ntex; i++) { tsb[i].texture = tex[i]; tsb[i].sampler = smp; }
     SDL_BindGPUFragmentSamplers(rp, 0, tsb, ntex);
     SDL_PushGPUFragmentUniformData(cb, 0, u, 32);
     SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
@@ -445,6 +453,11 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     map_mx = 2.0f * CW / W / HW; map_bx = 2.0f * g->ox / HW - 1;
     /* full-width clip rectangles reach the hi-res image's edges: in surface units */
     float ext0 = -(float)g->ox * W / CW, ext1 = W + (float)(HW - g->ox - CW) * W / CW;
+    /* the race view: full width, from a strip at the top (at most 1/8 of the height) to the bottom */
+    if (hires) for (size_t i = 0; i < nsq; i++) {
+        const struct rstate *S = &sq[i];
+        if (S->clx0 <= 0 && S->clx1 >= W && S->cly1 >= H && S->cly0 > 0 && S->cly0 <= H / 8) g->band = S->cly0;
+    }
 
     /* triangles -> vertices (culled like raster_tri_band), runs of equal state; region the batch can touch */
     if (vcapn < ntq * 15 + 3) { vcapn = ntq * 15 + 1024; verts = realloc(verts, vcapn * sizeof *verts); }   /* up to 7-gons */
@@ -460,22 +473,23 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         int cx0 = S->clx0 > 0 ? S->clx0 : 0, cy0 = S->cly0 > 0 ? S->cly0 : 0, cx1 = S->clx1 < W ? S->clx1 : W, cy1 = S->cly1 < H ? S->cly1 : H;
         if (cx0 >= cx1 || cy0 >= cy1) continue;
         int wide = g->ox && cx0 == 0 && cx1 == W;            /* full width: reaches the widescreen sides */
-        float fcx0 = wide ? ext0 : (float)cx0, fcx1 = wide ? ext1 : (float)cx1;
+        int up = hires && is_view(g, cx0, cy0, cx1, cy1);     /* the race view: reaches up over the band */
+        float fcx0 = wide ? ext0 : (float)cx0, fcx1 = wide ? ext1 : (float)cx1, fcy0 = up ? 0.0f : (float)cy0;
         int bad = 0;
         for (int k = 0; k < 3; k++) { const struct svx *v = &tq[i].v[k];
             bad |= !isfinite(v->z) || !isfinite(v->iw) || !(v->iw > 0) || !isfinite(v->uw) || !isfinite(v->vw); }
         if (bad) continue;
         float fx0 = fminf(a->x, fminf(b->x, c->x)), fx1 = fmaxf(a->x, fmaxf(b->x, c->x));
         float fy0 = fminf(a->y, fminf(b->y, c->y)), fy1 = fmaxf(a->y, fmaxf(b->y, c->y));
-        if (fx1 < fcx0 || fx0 > fcx1 || fy1 < cy0 || fy0 > cy1) continue;
+        if (fx1 < fcx0 || fx0 > fcx1 || fy1 < fcy0 || fy0 > cy1) continue;
         int bx0 = (int)floorf(fx0), by0 = (int)floorf(fy0), bx1 = (int)ceilf(fx1) + 1, by1 = (int)ceilf(fy1) + 1;
         if (bx0 < cx0) bx0 = cx0; if (by0 < cy0) by0 = cy0; if (bx1 > cx1) bx1 = cx1; if (by1 > cy1) by1 = cy1;
-        if (bx0 >= bx1 || by0 >= by1) { if (!wide || by0 >= by1) continue; }   /* only in the sides: no surface region */
+        if (bx0 >= bx1 || by0 >= by1) { if (!wide && !up) continue; }   /* only in the sides / band: no surface region */
         else { if (bx0 < rx0) rx0 = bx0; if (by0 < ry0) ry0 = by0; if (bx1 > rx1) rx1 = bx1; if (by1 > ry1) ry1 = by1; }
         struct svx flatv = *a;                       /* flat shading: the first vertex's colours, before clipping */
         const struct svx *flat = S->gour ? NULL : &flatv;
         struct svx poly[9];
-        int np = clip_rect(tq[i].v, poly, fcx0, (float)cy0, fcx1, (float)cy1);
+        int np = clip_rect(tq[i].v, poly, fcx0, fcy0, fcx1, (float)cy1);
         if (np < 3) continue;
         int first = (int)nv;
         for (int k = 1; k + 1 < np; k++) {
@@ -557,10 +571,14 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     if (hires) {                                          /* hi-res: take over what the game's 2D code changed */
         uu[4] = g->hfresh; SDL_GPUTexture *tx[2] = {g->src, g->c};
         fs_pass(cb, g->hi[g->hcur], HW, HH, SDL_GPU_LOADOP_LOAD, p_hload, tx, 2, uu, g->hfresh ? NULL : &rk);
-        for (int i = 0; i < g->ncc; i++) {                /* full-width colour clears: the side columns */
+        for (int i = 0; i < g->ncc; i++) {                /* full-width colour clears: the side columns, the band */
             int *r = g->cc[i]; SDL_Rect sc = hrect_ext(g, r[0], r[1], r[2], r[3]);
             uu[4] = 2; uu[7] = r[4];
             if (sc.w > 0 && sc.h > 0) fs_pass(cb, g->hi[g->hcur], HW, HH, SDL_GPU_LOADOP_LOAD, p_hload, tx, 2, uu, &sc);
+            if (is_view(g, r[0], r[1], r[2], r[3])) {
+                SDL_Rect bd = {0, 0, HW, hy(g, g->band)}; uu[4] = 3;
+                if (bd.h > 0) fs_pass(cb, g->hi[g->hcur], HW, HH, SDL_GPU_LOADOP_LOAD, p_hload, tx, 2, uu, &bd);
+            }
         }
         g->ncc = 0;
         uu[4] = 0; uu[7] = 0;
@@ -606,7 +624,8 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         SDL_GPUGraphicsPipeline *p = pipeline(&k); if (!p) continue;
         if (p != curp) { SDL_BindGPUGraphicsPipeline(rp, p); curp = p; }
         int cx0 = S->clx0 > 0 ? S->clx0 : 0, cy0 = S->cly0 > 0 ? S->cly0 : 0, cx1 = S->clx1 < W ? S->clx1 : W, cy1 = S->cly1 < H ? S->cly1 : H;
-        SDL_Rect sc = hrect_ext(g, cx0, cy0, cx1, cy1); SDL_SetGPUScissor(rp, &sc);
+        SDL_Rect sc = hrect_ext(g, cx0, cy0, cx1, cy1); if (!hires) sc = hrect(g, cx0, cy0, cx1, cy1);
+        SDL_SetGPUScissor(rp, &sc);
         struct gtex *gt = (S->tex && S->tc) ? S->tex->gtex : NULL;
         SDL_GPUTextureSamplerBinding tsb[2] = {{gt ? gt->t : dummy_tex, smp}, {gt ? gt->k : dummy_key, smp}};
         SDL_BindGPUFragmentSamplers(rp, 0, tsb, 2);
@@ -640,6 +659,26 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
 }
 
 /* ---- hi-res presentation ---- */
+/* The band mask: 255 where the frame's band pixel is background, i.e. black and 4-connected through black pixels to
+ * the band's edges (left, right, top, and the bottom row next to the race view); 0 elsewhere (HUD art, including the
+ * black details enclosed by it). */
+static void band_mask(u8 *m, const u16 *f, int w, int band) {
+    if (band <= 0) { memset(m, 0, (size_t)w); return; }
+    memset(m, 0, (size_t)w * band);
+    static int *stk; static size_t cap; size_t n = 0;
+    if (cap < (size_t)w * band) { cap = (size_t)w * band; stk = realloc(stk, cap * sizeof *stk); }
+    #define SEED(x, y) do { int i_ = (y) * w + (x); if (!f[i_] && !m[i_]) { m[i_] = 255; stk[n++] = i_; } } while (0)
+    for (int x = 0; x < w; x++) { SEED(x, 0); SEED(x, band - 1); }
+    for (int y = 0; y < band; y++) { SEED(0, y); SEED(w - 1, y); }
+    while (n) {
+        int i = stk[--n], x = i % w, y = i / w;
+        if (x > 0) SEED(x - 1, y);
+        if (x + 1 < w) SEED(x + 1, y);
+        if (y > 0) SEED(x, y - 1);
+        if (y + 1 < band) SEED(x, y + 1);
+    }
+    #undef SEED
+}
 static SDL_GPUTexture *comp_out; static int comp_w, comp_h; static int comp_valid;
 /* Called once per presented frame, with the flipped surface (front) and the surface the frame was drawn into (back,
  * which owns the GPU target). Returns the window image at k x the game's resolution, or NULL to present the game's
@@ -657,20 +696,31 @@ SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *
         if (!comp_out) { fprintf(stderr, "[gpu] %dx%d window image failed: %s\n", W, H, SDL_GetError()); return NULL; }
         comp_w = W; comp_h = H;
     }
-    u32 bytes = AL((u32)g->w * g->h * 2);
-    ensure_buf(&upbuf, &upcap, bytes, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD);
+    int band = g->band, bh = band > 0 ? band : 1;
+    g->band = 0;                                 /* found again by the next frame's race view */
+    if (!band_tex || band_tw != g->w || band_th != bh) {
+        rel(&band_tex); band_tex = mk(g->w, bh, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1);
+        if (!band_tex) return NULL;
+        band_tw = g->w; band_th = bh;
+    }
+    u32 bytes = AL((u32)g->w * g->h * 2), mbytes = AL((u32)g->w * bh);
+    ensure_buf(&upbuf, &upcap, bytes + mbytes, SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD);
     u8 *up = upbuf ? SDL_MapGPUTransferBuffer(dev, upbuf, true) : NULL;
     if (!up) return NULL;
     for (int y = 0; y < g->h; y++) memcpy(up + (size_t)y * g->w * 2, G + front->data + (size_t)y * front->pitch, (size_t)g->w * 2);
+    band_mask(up + bytes, (const u16 *)up, g->w, band);
     SDL_UnmapGPUTransferBuffer(dev, upbuf);
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
     { SDL_GPUTextureTransferInfo src = {upbuf, 0, (Uint32)g->w, (Uint32)g->h};
       SDL_GPUTextureRegion dst = {0}; dst.texture = g->src; dst.w = g->w; dst.h = g->h; dst.d = 1;
       SDL_UploadToGPUTexture(cp, &src, &dst, true); }
+    { SDL_GPUTextureTransferInfo src = {upbuf, bytes, (Uint32)g->w, (Uint32)bh};
+      SDL_GPUTextureRegion dst = {0}; dst.texture = band_tex; dst.w = g->w; dst.h = bh; dst.d = 1;
+      SDL_UploadToGPUTexture(cp, &src, &dst, true); }
     SDL_EndGPUCopyPass(cp);
-    int u[8] = {g->w, g->h, W, H, 0, g->ox, g->cw, 0}; SDL_GPUTexture *tx[3] = {g->src, g->c, g->hi[g->hcur]};
-    fs_pass(cb, comp_out, W, H, SDL_GPU_LOADOP_DONT_CARE, p_comp, tx, 3, u, NULL);
+    int u[8] = {g->w, g->h, W, H, band, g->ox, g->cw, 0}; SDL_GPUTexture *tx[4] = {g->src, g->c, g->hi[g->hcur], band_tex};
+    fs_pass(cb, comp_out, W, H, SDL_GPU_LOADOP_DONT_CARE, p_comp, tx, 4, u, NULL);
     if (!SDL_SubmitGPUCommandBuffer(cb)) return NULL;
     comp_valid = 1; *w = W; *h = H; *ox = g->ox; *cw = g->cw;
     return comp_out;

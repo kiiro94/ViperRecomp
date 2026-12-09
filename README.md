@@ -146,6 +146,8 @@ the original game does not read (the Screen Resolution choice itself stays in th
 - *Window size*: the window follows Screen Resolution: 640 x 480 gives a 640x480 window, Custom a window of the custom
   size, at start and as soon as you change the setting (shrunk to fit the screen if needed). The window cannot be
   resized by hand.
+- *Top HUD strip*: with Custom or fullscreen (GPU renderer), the race view also fills the strip behind the top HUD
+  instead of the game's black bar; the HUD panels stay on top. At 640 x 480, 800 x 600 and 1024 x 768 the bar stays.
 - *Fullscreen*: OFF (default) / ON, or press Alt+Enter at any time. Borderless: the window covers the whole monitor at
   the desktop's own resolution, so switching is instant. In fullscreen the game always renders at the monitor's
   resolution (e.g. 3440x1440 on an ultrawide, widescreen included) with the GPU renderer; Screen Resolution and the

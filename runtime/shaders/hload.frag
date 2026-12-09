@@ -5,7 +5,8 @@
  *         (prev) were changed by the game's 2D code since the last batch; they take the new value (nearest). Pixels
  *         outside the surface's area keep their content.
  * mode 1: the same for every pixel (a new hi-res image); pixels outside the surface's area become black.
- * mode 2: pixels outside the surface's area take the colour b.w (RGB565), for a full-width colour clear. */
+ * mode 2: pixels outside the surface's area take the colour b.w (RGB565), for a full-width colour clear.
+ * mode 3: every pixel (in the scissor) takes the colour b.w: the band above the race view, for its colour clear. */
 layout(location = 0) out vec4 o_col;
 layout(set = 2, binding = 0) uniform sampler2D src;
 layout(set = 2, binding = 1) uniform sampler2D prev;
@@ -14,8 +15,8 @@ void main() {
     float qx = floor((gl_FragCoord.x - float(b.y)) * float(a.x) / float(b.z));
     ivec2 q = ivec2(int(qx), int(floor(gl_FragCoord.y * float(a.y) / float(a.w))));
     bool outside = qx < 0.0 || q.x >= a.x;
-    if (b.x == 2) {
-        if (!outside) discard;
+    if (b.x == 2 || b.x == 3) {
+        if (b.x == 2 && !outside) discard;
         int c = b.w;
         o_col = vec4(float((c >> 11) & 31) / 31.0, float((c >> 5) & 63) / 63.0, float(c & 31) / 31.0, 1.0);
         return;

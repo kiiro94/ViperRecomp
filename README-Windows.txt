@@ -51,6 +51,7 @@ Playing
 - Window size: the window follows Screen Resolution (640 x 480 gives a 640x480 window, Custom the custom size), at
   start and as soon as you change it (a typed Custom size applies on Enter or after a second); shrunk to fit your
   screen if needed. The window cannot be resized by hand.
+- With Custom or fullscreen the race view also fills the black bar behind the top HUD.
 - Fullscreen: Options > Graphics > Fullscreen, or Alt+Enter at any time. Borderless (the whole monitor at the
   desktop's resolution). In fullscreen the game always renders at your monitor's resolution; Screen Resolution and
   the Custom size only apply in a window.
