@@ -1,5 +1,7 @@
 # ViperRecomp
 
+![Viper Racing running at 3440x1440 on the Vulkan renderer](screenshot.png)
+
 A static recompilation of **Viper Racing** (MGI / Sierra, 1998) for Linux and Windows. The game's 32-bit x86 code is
 translated to C ahead of time and compiled natively, as a 64-bit program. The Windows and DirectX APIs it uses (Win32,
 DirectDraw, Direct3D, DirectSound, DirectInput) are reimplemented on top of SDL3, with a Vulkan renderer for the 3D
