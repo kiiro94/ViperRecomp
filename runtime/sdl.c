@@ -91,14 +91,36 @@ static void window_size(int *pw, int *ph) {
     }
     *pw = ww; *ph = wh;
 }
+/* the monitor the window is on (the primary one before the window exists), in pixels */
+int sdl_monitor_size(int *w, int *h) {
+    if (!SDL_WasInit(SDL_INIT_VIDEO)) return 0;
+    SDL_DisplayID d = win ? SDL_GetDisplayForWindow(win) : SDL_GetPrimaryDisplay();
+    const SDL_DisplayMode *m = SDL_GetDesktopDisplayMode(d ? d : SDL_GetPrimaryDisplay());
+    if (!m || m->w <= 0 || m->h <= 0) return 0;
+    *w = m->w; *h = m->h; return 1;
+}
+/* borderless fullscreen (the desktop's own mode) on or off, as Options > Graphics > Fullscreen says */
+void sdl_apply_fullscreen(void) {
+    if (!win) return;
+    extern int gfx_fullscreen(void); int on = gfx_fullscreen();
+    SDL_SetWindowFullscreenMode(win, NULL);           /* borderless: the desktop's own mode */
+    SDL_SetWindowFullscreen(win, on);
+    SDL_SyncWindow(win);
+    if (!on) { extern void sdl_window_follow_force(void); sdl_window_follow_force(); }
+    int w = 0, h = 0; SDL_GetWindowSizeInPixels(win, &w, &h);
+    fprintf(stderr, "[sdl] %s (%dx%d)\n", on ? "fullscreen" : "windowed", w, h);
+}
 /* the Screen Resolution setting changed (Options page closed): resize the window to it */
-void sdl_window_follow(void) {
+static void follow(int force) {
     if (!win || getenv("VIPER_SCALE")) return;
-    if (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) return;
+    extern int gfx_fullscreen(void);
+    if (gfx_fullscreen() || (!force && (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN))) return;
     int w, h; window_size(&w, &h);
     SDL_SetWindowSize(win, w, h);
     fprintf(stderr, "[sdl] window %dx%d (Screen Resolution)\n", w, h);
 }
+void sdl_window_follow(void) { follow(0); }
+void sdl_window_follow_force(void) { follow(1); }   /* leaving fullscreen */
 static void ensure_window(void) {
     if (win) return;
     init_maps();
@@ -113,6 +135,7 @@ static void ensure_window(void) {
     make_renderer();
     SDL_HideCursor();      /* the game draws its own cursor (it ran fullscreen); SDL hides ours only over this window */
     fprintf(stderr, "[sdl] window %dx%d (video driver %s)\n", ww, wh, SDL_GetCurrentVideoDriver());
+    sdl_apply_fullscreen();
 }
 
 static u32 win_time(void) { return (u32)SDL_GetTicks(); }
@@ -129,6 +152,11 @@ void sdl_pump(void) {
             if (sc >= SDL_SCANCODE_COUNT) break;
             u8 dik = sc_dik[sc], vk = sc_vk[sc];
             if (dik) di_keys[dik] = down ? 0x80 : 0;
+            if (down && sc == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT) && !e.key.repeat) {   /* Alt+Enter */
+                extern int gfx_fullscreen(void); extern void gfx_set_fullscreen(int on);
+                gfx_set_fullscreen(!gfx_fullscreen());
+                break;
+            }
             if (down && (sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER)) sdl_enter_count++;
             if (vk) {
                 u32 lp = ((u32)(dik & 0x7f) << 16) | 1 | ((dik & 0x80) ? 1u << 24 : 0) | (down ? (e.key.repeat ? 1u << 30 : 0) : 0xC0000000u);
@@ -190,11 +218,16 @@ static void run_script(void) {
             u32 vk = strtoul(arg, 0, 0); msg_post(0, 0x100, vk, 1); msg_post(0, 0x101, vk, 0xC0000001u);
             if (vk == 13) sdl_enter_count++;
         } else if (!strcmp(act, "wclick")) {                    /* a left click at window coordinates, through SDL */
-            float x, y; sscanf(arg, "%f,%f", &x, &y); SDL_Event ev = {0};
+            float x, y; sscanf(arg, "%f,%f", &x, &y); SDL_Event ev; memset(&ev, 0, sizeof ev);   /* {0} zeroes only the first member */
             ev.type = SDL_EVENT_MOUSE_MOTION; ev.motion.windowID = SDL_GetWindowID(win); ev.motion.x = x; ev.motion.y = y; SDL_PushEvent(&ev);
             memset(&ev, 0, sizeof ev); ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev.button.windowID = SDL_GetWindowID(win);
             ev.button.button = SDL_BUTTON_LEFT; ev.button.down = true; ev.button.x = x; ev.button.y = y; SDL_PushEvent(&ev);
             ev.type = SDL_EVENT_MOUSE_BUTTON_UP; ev.button.down = false; SDL_PushEvent(&ev);
+        } else if (!strcmp(act, "wkey")) {                      /* an SDL key press: wkey:SCANCODE[,alt] (40 = Return) */
+            int sc = atoi(arg); SDL_Event ev; memset(&ev, 0, sizeof ev);
+            ev.type = SDL_EVENT_KEY_DOWN; ev.key.windowID = SDL_GetWindowID(win); ev.key.scancode = (SDL_Scancode)sc;
+            ev.key.down = true; ev.key.mod = strstr(arg, "alt") ? SDL_KMOD_LALT : 0; SDL_PushEvent(&ev);
+            ev.type = SDL_EVENT_KEY_UP; ev.key.down = false; SDL_PushEvent(&ev);
         } else if (!strcmp(act, "type")) {                      /* text, as WM_CHAR messages */
             for (const char *c = arg; *c; c++) msg_post(0, 0x102, (u8)*c, 1);
         } else if (!strcmp(act, "dik")) {                       /* hold a DirectInput key: dik:0xC8=1 / =0 */
@@ -218,7 +251,7 @@ void present_hook(struct surf *f) {
         if (tex) SDL_DestroyTexture(tex);
         SDL_PixelFormat pf = f->bpp == 16 ? SDL_PIXELFORMAT_RGB565 : f->bpp == 32 ? SDL_PIXELFORMAT_XRGB8888 : SDL_PIXELFORMAT_RGB24;
         tex = SDL_CreateTexture(ren, pf, SDL_TEXTUREACCESS_STREAMING, f->w, f->h);
-        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_PIXELART);   /* sharp, even at non-integer scales (fullscreen) */
         tex_w = f->w; tex_h = f->h; tex_bpp = f->bpp;
     }
     if (f->bpp == 8) {               /* palettized: expand through the attached palette */

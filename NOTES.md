@@ -367,3 +367,19 @@
 - sdl.c: logical presentation = the shown image (hi-res or the game's frame); mouse coordinates are mapped through
   the centre rectangle (pres_ox, pres_cw). Script action `wclick:x,y` sends a real SDL click at window coordinates.
 - RX 7800 XT, 4x MSAA: 12% of the frame in the renderer at 2560x1440, 14-15% at 3440x1440, 62 fps.
+
+## Fullscreen (2026-12-09)
+- Options > Graphics > Fullscreen (cycler OFF/ON at 0x1b8,0x168, the row the Resolution cycler once used), Alt+Enter
+  (sdl.c, from the event's own modifiers), saved as `fullscreen on|off`; VIPER_FULLSCREEN for a run. Borderless:
+  SDL_SetWindowFullscreenMode(win, NULL) + SDL_SetWindowFullscreen. Leaving it resizes the window to the setting again.
+- Fullscreen ignores Screen Resolution (that is the windowed setting): res_apply() draws at the monitor's desktop
+  size (sdl_monitor_size) whatever video_mode is, and avail_pre() turns the race start's video_mode into Custom
+  (return address 0x46058f of the 0x44f4c0 check: writes 0x540340 and the pushed argument), so the race runs at
+  1024x768 with the 3D at the monitor's size. options.cfg keeps the user's choice. Frames shown at the game's own
+  size (CPU renderer, menus without 3D) are letterboxed (SDL logical presentation, SDL_SCALEMODE_PIXELART).
+- The custom size is written to recomp.cfg only once chosen (custom_chosen): saving another setting must not freeze
+  the desktop-size default.
+- Tests: Linux build inside `gamescope --backend headless -W 1920 -H 1080` with SDL_VIDEO_DRIVER=x11 (a real
+  monitor size; offscreen's display is 1024x768). Script action `wkey:SCANCODE[,alt]` injects SDL key events
+  (SDL_Event must be memset: `= {0}` zeroes only the union's first member, the first injected event carried a
+  garbage `repeat`).

@@ -28,6 +28,7 @@ static int msaa_override = -1;                   /* VIPER_MSAA, this run only, n
 static int custom_on;                            /* video_mode is Custom (game's options.cfg / last options page) */
 static int game_mode = 4;                        /* the game's video_mode setting (1 = Custom) */
 static int custom_w, custom_h;                   /* the custom size (recomp.cfg `custom WxH`) */
+static int custom_chosen;                        /* typed in the menu or read from recomp.cfg (else the desktop's) */
 static int custom_override_w, custom_override_h; /* VIPER_RESOLUTION, this run only */
 static int building;                             /* inside the graphics page builder */
 extern int render_res_w, render_res_h;
@@ -51,6 +52,10 @@ static int renderer_shown;                       /* value the menu shows: CPU wh
 int gpu_unavailable(void);
 static u32 g_var, g_list, g_label, g_recs;       /* guest memory for our controls */
 static u32 g_rvar, g_rlist, g_rlabel;
+/* Fullscreen (borderless, the whole monitor): OFF / ON, Alt+Enter toggles. With Custom the 3D is then drawn at the
+ * monitor's size; the game's own resolutions are scaled up to the monitor's height. */
+static int fullscreen;
+static u32 g_fvar, g_flist, g_flabel;
 static u32 page;
 static u32 live_page;                            /* the graphics page while Options is open (built .. saved) */
 
@@ -65,7 +70,8 @@ static void cfg_load(void) {
         int v; char w[16];
         if (sscanf(line, "msaa %d", &v) == 1) msaa_index = index_of(v);
         if (sscanf(line, "renderer %15s", w) == 1) renderer_index = !strcmp(w, "gpu");
-        if (sscanf(line, "custom %15s", w) == 1) parse_size(w, &custom_w, &custom_h);
+        if (sscanf(line, "fullscreen %15s", w) == 1) fullscreen = !strcmp(w, "on");
+        if (sscanf(line, "custom %15s", w) == 1) custom_chosen = parse_size(w, &custom_w, &custom_h);
     }
     fclose(f);
 }
@@ -75,7 +81,8 @@ static void cfg_save(void) {
     fprintf(f, "# Settings of the recompiled build (not read by the original game)\n");
     if (msaa_index >= 0) fprintf(f, "msaa %d\n", msaa_values[msaa_index]);   /* only once chosen in the menu */
     fprintf(f, "renderer %s\n", renderer_index ? "gpu" : "cpu");
-    if (custom_h) fprintf(f, "custom %dx%d\n", custom_w, custom_h);
+    fprintf(f, "fullscreen %s\n", fullscreen ? "on" : "off");
+    if (custom_chosen) fprintf(f, "custom %dx%d\n", custom_w, custom_h);
     fclose(f);
 }
 
@@ -115,6 +122,13 @@ static void gfx_post(void) {
     make_record(g_recs, 5, 0x1ed, 0x156, g_rlabel, 0, style);
     memcpy(G + g_recs + 56, G + 0x563828, 56);
     add_records(g_recs);
+    W32(g_fvar, fullscreen);                     /* Fullscreen: OFF / ON, one row lower */
+    make_record(g_recs, 8, 0x1b8, 0x168, g_flist, g_fvar, 0x15);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
+    make_record(g_recs, 5, 0x1ed, 0x16a, g_flabel, 0, style);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
     /* Screen Resolution: "Custom" radio under 1024 x 768 (radio 0x0c: text, value, &video_mode, style 8, as the game's)
      * and the size box after it (edit 0x09 as the main menu's name box: w, h, 1, -(max+1), buffer, style 9) */
     make_record_full(g_recs, 0xc, 0xc8, 0xaa, 0, 0, g_ctext, VM_CUSTOM, page + 0x18, 8);
@@ -147,9 +161,22 @@ static int desktop_h(void) {                     /* height of the primary displa
 }
 /* the size the 3D is drawn at: the custom size with Custom and the GPU renderer, else the game's own (0) */
 static void res_apply(void) {
-    int on = custom_on && renderer_want && !gpu_unavailable();
+    /* windowed: Screen Resolution decides (Custom = the size box); fullscreen: always the monitor's size */
+    int on = (custom_on || fullscreen) && renderer_want && !gpu_unavailable();
     render_res_w = on ? (custom_override_h ? custom_override_w : custom_w) : 0;
     render_res_h = on ? (custom_override_h ? custom_override_h : custom_h) : 0;
+    if (on && fullscreen) {                      /* fullscreen: the monitor's size (4:3 .. 32:9) */
+        extern int sdl_monitor_size(int *w, int *h); int mw, mh; char d[32];
+        if (sdl_monitor_size(&mw, &mh)) { snprintf(d, sizeof d, "%dx%d", mw, mh); parse_size(d, &render_res_w, &render_res_h); }
+    }
+}
+int gfx_fullscreen(void) { return fullscreen; }
+/* Alt+Enter, or the menu: switch and save; the menu shows the new value */
+void gfx_set_fullscreen(int on) {
+    fullscreen = !!on; if (g_fvar) W32(g_fvar, fullscreen);
+    cfg_save();
+    extern void sdl_apply_fullscreen(void); sdl_apply_fullscreen();
+    res_apply();
 }
 /* the resolution in effect (0 x 0: the game's own), for the window's initial size */
 void gfx_resolution(int *w, int *h) { res_apply(); *w = render_res_w; *h = render_res_h; }
@@ -163,15 +190,21 @@ void gfx_window_size(int *w, int *h) {
 }
 /* hooks (calls routed through dispatch by tools/lift.py HOOKED_CALLS) */
 static u32 avail_arg;
-static void avail_pre(void) { avail_arg = R32(esp + 4); }
+#define RACE_START_RET 0x46058fu                 /* return address of the race start's 0x44f4c0(video_mode) check */
+static void avail_pre(void) {
+    /* fullscreen ignores Screen Resolution: the race starts in Custom (1024x768, 3D at the monitor's size) */
+    if (fullscreen && R32(esp) == RACE_START_RET) { W32(0x540340, VM_CUSTOM); W32(esp + 4, VM_CUSTOM); }
+    avail_arg = R32(esp + 4);
+}
 static void avail_post(void) {                   /* Custom is an available mode, except to the page builder */
     if (avail_arg == VM_CUSTOM && !building) eax = (eax & ~0xffu) | 1;
 }
 static void setmode_pre(void) {                  /* Custom runs the game at 1024x768 */
     if (R32(esp + 4) != VM_CUSTOM) return;
     W32(esp + 4, 4);
-    if (render_res_w) fprintf(stderr, "[gfxopts] video mode Custom: 1024x768, 3D at %dx%d\n", render_res_w, render_res_h);
-    else fprintf(stderr, "[gfxopts] video mode Custom: 1024x768 (the custom size needs the GPU renderer)\n");
+    const char *why = fullscreen ? "fullscreen" : "Custom";
+    if (render_res_w) fprintf(stderr, "[gfxopts] video mode %s: 1024x768, 3D at %dx%d\n", why, render_res_w, render_res_h);
+    else fprintf(stderr, "[gfxopts] video mode %s: 1024x768 (drawing above it needs the GPU renderer)\n", why);
 }
 /* take the page's video_mode and (if use_box) the size box; the window follows when either changed (a size set by
  * hand stays until then) */
@@ -181,7 +214,7 @@ static void take_page(u32 pg, int use_box) {
     custom_on = game_mode == VM_CUSTOM;
     char t[EBUF_MAX + 1]; memcpy(t, G + g_ebuf, EBUF_MAX); t[EBUF_MAX] = 0;
     int w, h;
-    if (use_box && parse_size(t, &w, &h) && (w != custom_w || h != custom_h)) { custom_w = w; custom_h = h; custom_override_h = 0; cfg_save(); }
+    if (use_box && parse_size(t, &w, &h) && (w != custom_w || h != custom_h)) { custom_w = w; custom_h = h; custom_chosen = 1; custom_override_h = 0; cfg_save(); }
     res_apply();
     if (game_mode != old_mode || (custom_on && (custom_w != old_w || custom_h != old_h))) {
         if (getenv("VIPER_GFXDBG")) fprintf(stderr, "[gfxopts] video_mode %d, size box \"%s\"\n", game_mode, t);
@@ -222,6 +255,8 @@ void gfxopts_poll(void) {
         msaa_index = v; msaa_override = -1; msaa_apply();
         cfg_save();
     }
+    u32 fv = R32(g_fvar);
+    if (fv < 2 && (int)fv != fullscreen) gfx_set_fullscreen(fv);
     u32 r = R32(g_rvar);
     if (r < 2 && (int)r != renderer_shown) {
         renderer_index = renderer_shown = r; renderer_want = r;
@@ -259,6 +294,12 @@ void gfxopts_init(void) {
     static const char rlist[] = "CPU\0" "GPU\0";
     g_rlist = gh_alloc(sizeof rlist + 1, 1); memcpy(G + g_rlist, rlist, sizeof rlist);
     g_rlabel = gh_alloc(16, 1); strcpy((char *)G + g_rlabel, "Renderer");
+    e = getenv("VIPER_FULLSCREEN");              /* 0 / 1, this run only */
+    if (e) fullscreen = atoi(e) != 0;
+    g_fvar = gh_alloc(4, 1); W32(g_fvar, fullscreen);
+    static const char flist[] = "OFF\0" "ON\0";
+    g_flist = gh_alloc(sizeof flist + 1, 1); memcpy(G + g_flist, flist, sizeof flist);
+    g_flabel = gh_alloc(16, 1); strcpy((char *)G + g_flabel, "Fullscreen");
     g_recs = gh_alloc(2 * 56, 1);
     rt_hook(0x47d900, gfx_pre, gfx_post);
     rt_hook(0x44f4c0, avail_pre, avail_post);

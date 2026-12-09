@@ -135,7 +135,7 @@ the original game does not read (the Screen Resolution choice itself stays in th
 - *Anti-aliasing* (MSAA): OFF / 2X / 4X / 8X, with either renderer. Until you pick a value it follows the renderer in
   use: 4X with GPU, OFF with CPU. On the GPU any setting costs little (if the device lacks a sample count, the nearest
   supported one is used). On the CPU, higher settings need more cores; 8X is meant for CPUs with 8 or more cores.
-- *Screen Resolution > Custom*: a fourth choice next to the game's 640 x 480, 800 x 600 and 1024 x 768, with a box
+- *Screen Resolution > Custom* (windowed): a fourth choice next to the game's 640 x 480, 800 x 600 and 1024 x 768, with a box
   for the size: click at the end of the text, delete it with Backspace and type e.g. `2560x1440` (or just the height,
   `1440`, for 4:3). The game then runs at 1024 x 768 and, with the GPU renderer, draws the 3D scenes at your size;
   menus and the HUD stay at the game's resolution, upscaled. Widescreen sizes (16:9, 21:9, up to 32:9) show more of the
@@ -146,6 +146,10 @@ the original game does not read (the Screen Resolution choice itself stays in th
 - *Window size*: the window follows Screen Resolution: 640 x 480 gives a 640x480 window, Custom a window of the custom
   size, at start and as soon as you change the setting (shrunk to fit the screen if needed). The window cannot be
   resized by hand.
+- *Fullscreen*: OFF (default) / ON, or press Alt+Enter at any time. Borderless: the window covers the whole monitor at
+  the desktop's own resolution, so switching is instant. In fullscreen the game always renders at the monitor's
+  resolution (e.g. 3440x1440 on an ultrawide, widescreen included) with the GPU renderer; Screen Resolution and the
+  Custom size are the windowed settings and only apply in a window.
 
 ## Options (environment variables)
 
@@ -155,6 +159,7 @@ the original game does not read (the Screen Resolution choice itself stays in th
 | `VIPER_NOSOUND=1` | no audio |
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
 | `VIPER_RENDERER=cpu` / `gpu` | renderer for this run, overriding the saved setting (not saved) |
+| `VIPER_FULLSCREEN=0` / `1` | fullscreen for this run, until Alt+Enter or the menu changes it |
 | `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
 | `VIPER_RESOLUTION=2560x1440` | Custom size for this run, overriding the saved one (not saved); applies when Custom is selected |
 | `VIPER_THREADS=n` | CPU renderer worker threads (default: cores - 1) |
