@@ -38,11 +38,11 @@ Playing
 -------
 
 - The game opens in a resizable window. Menus use the mouse; default driving keys are the arrow keys, Space resets the car.
-- Anti-aliasing: Options > Graphics > Anti-aliasing (OFF / 2X / 4X / 8X). Higher settings smooth edges more but need
-  more CPU; 8X is meant for CPUs with 8 or more cores.
+- Anti-aliasing: Options > Graphics > Anti-aliasing (OFF / 2X / 4X / 8X). Higher settings smooth edges more. Until
+  you pick a value it is 4X with the GPU renderer and OFF with the CPU renderer. With the GPU renderer any setting is
+  fine; with the CPU renderer they need more CPU, and 8X is meant for CPUs with 8 or more cores.
 - Renderer: Options > Graphics > Renderer, GPU (default) or CPU. GPU uses Vulkan (any graphics card from about
-  2016 on, with current drivers). Anti-aliasing currently works only with CPU. Without Vulkan the game falls back
-  to CPU automatically.
+  2016 on, with current drivers). Without Vulkan the game falls back to CPU automatically.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
   Tick "Force Feedback" there for rumble.
 - Settings, saves and replays are stored in "Viper Racing\Config", as in the original game.

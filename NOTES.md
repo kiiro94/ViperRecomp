@@ -272,7 +272,7 @@
   d3d.frag reproduces shade()/outpix(): integer bilinear path, keyed texels excluded, blend modes, specular, fog,
   alpha test, and the CPU's 8-bit round + 5/6/5 truncation when not blending.
 - Setting: Options > Graphics > Renderer (CPU/GPU, gfxopts.c), saved as `renderer cpu|gpu` in recomp.cfg;
-  VIPER_RENDERER overrides. Default GPU since 2026-12-09 (menu shows CPU when Vulkan is unavailable, without saving). MSAA is ignored on the GPU path for now (step 2).
+  VIPER_RENDERER overrides. Default GPU since 2026-12-09 (menu shows CPU when Vulkan is unavailable, without saving). MSAA on the GPU: see step 2 below.
 - Lessons:
   * The first run on the real Radeon RX 7800 XT hung the GPU ring (amdgpu reset the context; the desktop survived).
     Since then all GPU testing uses lavapipe (VK_ICD_FILENAMES=.../lvp_icd.x86_64.json). Likely causes, all fixed:
@@ -293,3 +293,20 @@
   pixels differ, ~0.4% by more than one step, almost all in stacked translucent tyre smoke (the GPU's blend unit rounds
   each layer to 565 differently from the CPU's 8-bit blend + truncation; visually identical). Frame share spent in the
   rasterizer: CPU 31-46%, GPU 9-11% (including the per-flush readback); both hold the 62 fps cap.
+
+## GPU renderer, step 2: MSAA (2026-12-09)
+- Same rule as the CPU MSAA: each batch starts with every sample = the surface pixel; only depth stays per-sample
+  across batches. gpu.c uploads the rect into a 1x sampled texture (grt.src), a full-screen pass (copy.frag) writes it
+  into all samples of the multisampled 565 target (grt.ms), the batch draws there with a multisampled D16 (grt.zms),
+  and the render pass resolves into the 1x target (grt.c), which is read back as before.
+- Pipelines are keyed by sample count; aux_pipeline() makes the per-count depth-clear and load pipelines. Changing the
+  sample count drops depth for that frame (clr_all).
+- If the device lacks the requested count, samples_for() picks the nearest supported one (higher first). lavapipe has
+  4x and 8x but not 2x; the RX 7800 XT (RADV) has all three.
+- Compare mode now lets the CPU reference keep its own MSAA, so both sides use the same setting. On lavapipe 4x/8x:
+  ~0.1-0.2% of pixels differ by more than one step (as without MSAA). On the RX 7800 XT: ~0.4% (the tyre-smoke
+  blending difference seen without MSAA), no errors. Speed on the RX 7800 XT: 8x costs ~1% of the frame (9% -> 10%).
+- Default anti-aliasing (gfxopts.c): until a value is picked in the menu, msaa_index = -1 and the effective value
+  follows the renderer in use: 4x with GPU, off with CPU (also after a fallback to CPU). The menu shows the effective
+  value; recomp.cfg gets an `msaa` line only once a value is picked. VIPER_MSAA is a separate per-run override and is
+  never saved.

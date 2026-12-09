@@ -132,8 +132,9 @@ original game does not read.
 
 - *Renderer*: GPU (default) or CPU. GPU draws the 3D scenes with Vulkan through SDL3. Without a working Vulkan driver
   the game falls back to CPU, and the menu shows CPU.
-- *Anti-aliasing* (MSAA): OFF / 2X / 4X / 8X. Currently only applies to the CPU renderer, where higher settings need
-  more cores; 8X is meant for CPUs with 8 or more cores.
+- *Anti-aliasing* (MSAA): OFF / 2X / 4X / 8X, with either renderer. Until you pick a value it follows the renderer in
+  use: 4X with GPU, OFF with CPU. On the GPU any setting costs little (if the device lacks a sample count, the nearest
+  supported one is used). On the CPU, higher settings need more cores; 8X is meant for CPUs with 8 or more cores.
 
 ## Options (environment variables)
 

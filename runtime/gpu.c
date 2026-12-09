@@ -8,7 +8,12 @@
  *     the flush returns, so the game's 2D code (HUD, menus, Blt, Lock) sees exactly what the CPU rasterizer would give;
  *   - textures are uploaded from the rasterizer's ARGB caches (plus a colour-key mask) when their version changes;
  *   - d3d.frag reproduces shade()/outpix() of raster.c; blending and depth testing use fixed-function GPU state.
- * Batches the GPU path cannot take (non-565 targets, several targets at once) fall back to the CPU rasterizer. */
+ * Batches the GPU path cannot take (non-565 targets, several targets at once) fall back to the CPU rasterizer.
+ *
+ * MSAA (Options > Graphics > Anti-aliasing) follows the CPU rasterizer's rule: at the start of each batch every sample
+ * of a pixel is the surface pixel; the batch draws into a multisampled target that is resolved back into the 1x target
+ * and read back as usual. Only depth stays per-sample across batches (as the CPU's per-sample depth does). The surface
+ * rectangle is uploaded into a separate texture and copied into all samples by a full-screen pass (copy.frag). */
 #include "raster.h"
 #include <SDL3/SDL.h>
 #include <stddef.h>
@@ -18,7 +23,7 @@ int renderer_want;                                     /* 0 CPU, 1 GPU */
 static int renderer_on;                                /* applied value */
 static int gpu_failed;
 static SDL_GPUDevice *dev;
-static SDL_GPUShader *vs, *fs;
+static SDL_GPUShader *vs, *fs, *fs_copy;
 static SDL_GPUSampler *smp;
 static SDL_GPUTexture *dummy_tex, *dummy_key;
 static SDL_GPUTransferBuffer *upbuf, *downbuf; static u32 upcap, downcap;
@@ -26,7 +31,7 @@ static SDL_GPUBuffer *vbuf; static u32 vcap;
 
 struct gtex { SDL_GPUTexture *t, *k; int w, h; u32 ver; int has_key; };
 #define MAXCLR 16
-struct grt { SDL_GPUTexture *c, *z; int w, h; int nclr, clr_all; int clr[MAXCLR][4]; };
+struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms; int w, h, n; int nclr, clr_all; int clr[MAXCLR][4]; };
 
 struct gvert { float pos[4], uv[2], col[4], spec[4]; };
 #define AL(n) (((n) + 255u) & ~255u)
@@ -54,11 +59,13 @@ static int gpu_init(void) {
     si.code = (const Uint8 *)d3d_frag_spv; si.code_size = sizeof d3d_frag_spv; si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
     si.num_samplers = 2; si.num_uniform_buffers = 1;
     fs = SDL_CreateGPUShader(dev, &si);
+    si.code = (const Uint8 *)copy_frag_spv; si.code_size = sizeof copy_frag_spv; si.num_samplers = 1; si.num_uniform_buffers = 0;
+    fs_copy = SDL_CreateGPUShader(dev, &si);
     SDL_GPUSamplerCreateInfo sci = {0};
     sci.min_filter = sci.mag_filter = SDL_GPU_FILTER_NEAREST; sci.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
     sci.address_mode_u = sci.address_mode_v = sci.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
     smp = SDL_CreateGPUSampler(dev, &sci);
-    if (!vs || !fs || !smp || !zclear_pipeline_ok()) { fprintf(stderr, "[gpu] setup failed (%s): using the CPU renderer\n", SDL_GetError()); gpu_failed = 1; return 0; }
+    if (!vs || !fs || !fs_copy || !smp || !zclear_pipeline_ok()) { fprintf(stderr, "[gpu] setup failed (%s): using the CPU renderer\n", SDL_GetError()); gpu_failed = 1; return 0; }
     SDL_GPUTextureCreateInfo ti = {0};
     ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = ti.height = 1; ti.layer_count_or_depth = 1; ti.num_levels = 1; ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
     ti.format = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM; dummy_tex = SDL_CreateGPUTexture(dev, &ti);
@@ -77,6 +84,26 @@ void gpu_apply_setting(void) {
 }
 
 /* ---- resources ---- */
+int raster_msaa_samples(void);
+static SDL_GPUSampleCount sc_of(int n) { return n >= 8 ? SDL_GPU_SAMPLECOUNT_8 : n >= 4 ? SDL_GPU_SAMPLECOUNT_4 : n >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1; }
+static int ms_ok(int n) {
+    return SDL_GPUTextureSupportsSampleCount(dev, SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM, sc_of(n)) &&
+           SDL_GPUTextureSupportsSampleCount(dev, SDL_GPU_TEXTUREFORMAT_D16_UNORM, sc_of(n));
+}
+/* the requested sample count, or the nearest the device supports (higher first: lavapipe has 4x and 8x, not 2x) */
+static int samples_for(int want) {
+    static int last_want = -1, last = 1;
+    if (want == last_want) return last;
+    int n = 1;
+    if (want > 1) {
+        static const int order[3][3] = {{2, 4, 8}, {4, 8, 2}, {8, 4, 2}};
+        const int *o = order[want >= 8 ? 2 : want >= 4 ? 1 : 0];
+        for (int i = 0; i < 3 && n == 1; i++) if (ms_ok(o[i])) n = o[i];
+        if (n != want) fprintf(stderr, "[gpu] %dx MSAA not supported by this device, using %s\n", want, n > 1 ? (n == 2 ? "2x" : n == 4 ? "4x" : "8x") : "none");
+    }
+    last_want = want; last = n;
+    return n;
+}
 static void ensure_buf(SDL_GPUTransferBuffer **b, u32 *cap, u32 need, SDL_GPUTransferBufferUsage use) {
     if (*b && *cap >= need) return;
     if (*b) SDL_ReleaseGPUTransferBuffer(dev, *b);
@@ -84,13 +111,38 @@ static void ensure_buf(SDL_GPUTransferBuffer **b, u32 *cap, u32 need, SDL_GPUTra
     SDL_GPUTransferBufferCreateInfo ci = {use, n, 0};
     *b = SDL_CreateGPUTransferBuffer(dev, &ci); *cap = n;
 }
-static struct grt *target_of(struct surf *t) {
+static void release_ms(struct grt *g) {
+    if (g->src) SDL_ReleaseGPUTexture(dev, g->src); if (g->ms) SDL_ReleaseGPUTexture(dev, g->ms); if (g->zms) SDL_ReleaseGPUTexture(dev, g->zms);
+    g->src = g->ms = g->zms = NULL;
+}
+static int ensure_ms(struct grt *g, int n) {
+    if (n == g->n) return 1;
+    release_ms(g);
+    g->clr_all = 1;                                       /* depth moves between the 1x and multisampled textures */
+    g->n = n;
+    if (n == 1) return 1;
+    SDL_GPUTextureCreateInfo ti = {0};
+    ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = g->w; ti.height = g->h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
+    ti.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+    g->src = SDL_CreateGPUTexture(dev, &ti);
+    ti.sample_count = sc_of(n); ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
+    g->ms = SDL_CreateGPUTexture(dev, &ti);
+    ti.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
+    g->zms = SDL_CreateGPUTexture(dev, &ti);
+    if (!g->src || !g->ms || !g->zms) {
+        fprintf(stderr, "[gpu] %dx multisample target failed (%s)\n", n, SDL_GetError());
+        release_ms(g); g->n = 0; return 0;
+    }
+    fprintf(stderr, "[gpu] %dx multisample target for %dx%d\n", n, g->w, g->h);
+    return 1;
+}
+static struct grt *target_of(struct surf *t, int n) {
     struct grt *g = t->grt;
     if (g && (g->w != t->w || g->h != t->h)) {
-        SDL_ReleaseGPUTexture(dev, g->c); if (g->z) SDL_ReleaseGPUTexture(dev, g->z); free(g); g = t->grt = NULL;
+        SDL_ReleaseGPUTexture(dev, g->c); if (g->z) SDL_ReleaseGPUTexture(dev, g->z); release_ms(g); free(g); g = t->grt = NULL;
     }
-    if (g) return g;
-    g = calloc(1, sizeof *g); g->w = t->w; g->h = t->h; g->clr_all = 1;
+    if (g) return ensure_ms(g, n) ? g : NULL;
+    g = calloc(1, sizeof *g); g->w = t->w; g->h = t->h; g->clr_all = 1; g->n = 1;
     SDL_GPUTextureCreateInfo ti = {0};
     ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = t->w; ti.height = t->h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
     ti.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
@@ -102,7 +154,7 @@ static struct grt *target_of(struct surf *t) {
         if (g->c) SDL_ReleaseGPUTexture(dev, g->c); if (g->z) SDL_ReleaseGPUTexture(dev, g->z); free(g); return NULL;
     }
     t->grt = g;
-    return g;
+    return ensure_ms(g, n) ? g : NULL;
 }
 void gpu_clear_z(struct surf *t, int x0, int y0, int x1, int y1) {
     struct grt *g = t->grt; if (!g) return;
@@ -134,7 +186,7 @@ static struct gtex *texture_of(struct surf *t) {
 }
 
 /* ---- pipelines, keyed by the fixed-function state ---- */
-struct pkey { u8 ablend, sbl, dbl, zon, zfunc, zw, hasz; };
+struct pkey { u8 ablend, sbl, dbl, zon, zfunc, zw, hasz, n; };
 static struct { struct pkey k; SDL_GPUGraphicsPipeline *p; } pipes[128]; static int npipes;
 static SDL_GPUBlendFactor bf(int d3d) {
     switch (d3d) {
@@ -174,6 +226,7 @@ static SDL_GPUGraphicsPipeline *pipeline(const struct pkey *k) {
     pi.vertex_input_state.vertex_attributes = at; pi.vertex_input_state.num_vertex_attributes = 4;
     pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;             /* culled on the CPU, as in raster.c */
     pi.rasterizer_state.enable_depth_clip = false;
+    pi.multisample_state.sample_count = sc_of(k->n);
     if (k->hasz) {
         pi.depth_stencil_state.enable_depth_test = k->zon || k->zw;
         pi.depth_stencil_state.compare_op = k->zon ? cmpop(k->zfunc) : SDL_GPU_COMPAREOP_ALWAYS;
@@ -186,28 +239,35 @@ static SDL_GPUGraphicsPipeline *pipeline(const struct pkey *k) {
     if (npipes < 128) { pipes[npipes].k = *k; pipes[npipes++].p = p; }
     return p;
 }
-/* depth-only quad used for partial depth clears: depth test ALWAYS, write 1.0, colour writes off */
-static SDL_GPUGraphicsPipeline *zclear_pipe;
-static SDL_GPUGraphicsPipeline *zclear_pipeline(void) {
-    if (zclear_pipe) return zclear_pipe;
+/* depth-only quad used for partial depth clears: depth test ALWAYS, write 1.0, colour writes off; one per sample
+ * count. With copy != 0: the MSAA load pass instead (copy.frag, colour writes on, depth untouched). */
+static SDL_GPUGraphicsPipeline *zclear_pipes[4], *copy_pipes[4][2];
+static SDL_GPUGraphicsPipeline *aux_pipeline(int n, int copy, int hasz) {
+    int li = n >= 8 ? 3 : n >= 4 ? 2 : n >= 2 ? 1 : 0;
+    SDL_GPUGraphicsPipeline **slot = copy ? &copy_pipes[li][hasz] : &zclear_pipes[li];
+    if (*slot) return *slot;
     SDL_GPUVertexAttribute at[4] = {
         {0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(struct gvert, pos)}, {1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, offsetof(struct gvert, uv)},
         {2, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(struct gvert, col)}, {3, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, offsetof(struct gvert, spec)}};
     SDL_GPUVertexBufferDescription vb = {0, sizeof(struct gvert), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0};
     SDL_GPUColorTargetDescription ct = {0};
-    ct.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM; ct.blend_state.enable_color_write_mask = true; ct.blend_state.color_write_mask = 0;
+    ct.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM;
+    if (!copy) { ct.blend_state.enable_color_write_mask = true; ct.blend_state.color_write_mask = 0; }
     SDL_GPUGraphicsPipelineCreateInfo pi = {0};
-    pi.vertex_shader = vs; pi.fragment_shader = fs; pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+    pi.vertex_shader = vs; pi.fragment_shader = copy ? fs_copy : fs; pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
     pi.vertex_input_state.vertex_buffer_descriptions = &vb; pi.vertex_input_state.num_vertex_buffers = 1;
     pi.vertex_input_state.vertex_attributes = at; pi.vertex_input_state.num_vertex_attributes = 4;
-    pi.depth_stencil_state.enable_depth_test = true; pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS; pi.depth_stencil_state.enable_depth_write = true;
-    pi.target_info.has_depth_stencil_target = true; pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    pi.multisample_state.sample_count = sc_of(n);
+    if (!copy || hasz) {
+        pi.depth_stencil_state.enable_depth_test = !copy; pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_ALWAYS; pi.depth_stencil_state.enable_depth_write = !copy;
+        pi.target_info.has_depth_stencil_target = true; pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    }
     pi.target_info.color_target_descriptions = &ct; pi.target_info.num_color_targets = 1;
-    zclear_pipe = SDL_CreateGPUGraphicsPipeline(dev, &pi);
-    if (!zclear_pipe) fprintf(stderr, "[gpu] depth-clear pipeline failed: %s\n", SDL_GetError());
-    return zclear_pipe;
+    *slot = SDL_CreateGPUGraphicsPipeline(dev, &pi);
+    if (!*slot) fprintf(stderr, "[gpu] %s pipeline (%dx) failed: %s\n", copy ? "MSAA load" : "depth-clear", n, SDL_GetError());
+    return *slot;
 }
-static int zclear_pipeline_ok(void) { return zclear_pipeline() != NULL; }
+static int zclear_pipeline_ok(void) { return aux_pipeline(1, 0, 1) != NULL; }
 
 /* ---- the batch ---- */
 static struct gvert *verts; static size_t vcapn;
@@ -305,8 +365,11 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     { static const float cl[3][2] = {{-1, -1}, {3, -1}, {-1, 3}};
       for (int i = 0; i < 3; i++) { memset(&verts[nv + i], 0, sizeof verts[0]); verts[nv + i].pos[0] = cl[i][0]; verts[nv + i].pos[1] = cl[i][1]; verts[nv + i].pos[2] = 1; verts[nv + i].pos[3] = 1; } }
     size_t nv_all = nv + 3;
-    struct grt *g = target_of(T);
+    int ns = samples_for(raster_msaa_samples());
+    struct grt *g = target_of(T, ns);
     if (!g) return 0;
+    if (g->n != ns) ns = g->n = 1;                        /* multisample target failed: draw without */
+    if (ns > 1 && (!aux_pipeline(ns, 1, hasz) || (hasz && !aux_pipeline(ns, 0, 1)))) ns = 1;
     int rw = rx1 - rx0, rh = ry1 - ry0;
 
     /* textures that need (re)uploading */
@@ -354,7 +417,7 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
     { SDL_GPUTransferBufferLocation src = {upbuf, 0}; SDL_GPUBufferRegion dst = {vbuf, 0, vbytes}; SDL_UploadToGPUBuffer(cp, &src, &dst, false); }
     { SDL_GPUTextureTransferInfo src = {upbuf, vbytes, (Uint32)rw, (Uint32)rh};
-      SDL_GPUTextureRegion dst = {0}; dst.texture = g->c; dst.x = rx0; dst.y = ry0; dst.w = rw; dst.h = rh; dst.d = 1;
+      SDL_GPUTextureRegion dst = {0}; dst.texture = ns > 1 ? g->src : g->c; dst.x = rx0; dst.y = ry0; dst.w = rw; dst.h = rh; dst.d = 1;
       SDL_UploadToGPUTexture(cp, &src, &dst, false); }
     for (int k = 0; k < ntup; k++) {
         struct gtex *gt = tup[k].g; Uint32 n = (Uint32)gt->w * gt->h;
@@ -368,15 +431,24 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
 
     SDL_GPUColorTargetInfo ct = {0};
     ct.texture = g->c; ct.load_op = SDL_GPU_LOADOP_LOAD; ct.store_op = SDL_GPU_STOREOP_STORE;
+    if (ns > 1) {                                         /* draw multisampled, resolve into the 1x target */
+        ct.texture = g->ms; ct.load_op = SDL_GPU_LOADOP_DONT_CARE; ct.store_op = SDL_GPU_STOREOP_RESOLVE; ct.resolve_texture = g->c;
+    }
     SDL_GPUDepthStencilTargetInfo zt = {0};
-    zt.texture = g->z; zt.load_op = g->clr_all ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; zt.clear_depth = 1;
+    zt.texture = ns > 1 ? g->zms : g->z; zt.load_op = g->clr_all ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; zt.clear_depth = 1;
     zt.store_op = SDL_GPU_STOREOP_STORE; zt.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE; zt.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &ct, 1, hasz ? &zt : NULL);
     SDL_GPUViewport vpt = {0, 0, (float)W, (float)H, 0, 1}; SDL_SetGPUViewport(rp, &vpt);
     SDL_GPUBufferBinding bb = {vbuf, 0}; SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
     g->clr_all = 0;
+    if (ns > 1) {                                         /* every sample starts as the surface pixel */
+        SDL_BindGPUGraphicsPipeline(rp, aux_pipeline(ns, 1, hasz));
+        SDL_GPUTextureSamplerBinding tsb = {g->src, smp}; SDL_BindGPUFragmentSamplers(rp, 0, &tsb, 1);
+        SDL_Rect sc = {0, 0, W, H}; SDL_SetGPUScissor(rp, &sc);
+        SDL_DrawGPUPrimitives(rp, 3, 1, zclear_first, 0);
+    }
     if (hasz && g->nclr) {                               /* partial depth clears recorded by Viewport::Clear */
-        SDL_BindGPUGraphicsPipeline(rp, zclear_pipeline());
+        SDL_BindGPUGraphicsPipeline(rp, aux_pipeline(ns, 0, 1));
         SDL_GPUTextureSamplerBinding tsb[2] = {{dummy_tex, smp}, {dummy_key, smp}}; SDL_BindGPUFragmentSamplers(rp, 0, tsb, 2);
         struct gunif u = {0}; SDL_PushGPUFragmentUniformData(cb, 0, &u, sizeof u);
         for (int i = 0; i < g->nclr; i++) {
@@ -390,7 +462,7 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     SDL_GPUGraphicsPipeline *curp = NULL;
     for (size_t r = 0; r < nr; r++) {
         const struct rstate *S = &sq[runs[r].st];
-        struct pkey k = {(u8)(S->ablend != 0), (u8)S->sbl, (u8)S->dbl, (u8)(S->zen != 0), (u8)S->zfunc, (u8)(S->zw != 0), (u8)hasz};
+        struct pkey k = {(u8)(S->ablend != 0), (u8)S->sbl, (u8)S->dbl, (u8)(S->zen != 0), (u8)S->zfunc, (u8)(S->zw != 0), (u8)hasz, (u8)ns};
         if (!hasz) { k.zon = k.zw = 0; k.zfunc = 0; }
         SDL_GPUGraphicsPipeline *p = pipeline(&k); if (!p) continue;
         if (p != curp) { SDL_BindGPUGraphicsPipeline(rp, p); curp = p; }

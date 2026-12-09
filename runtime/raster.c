@@ -114,6 +114,7 @@ static void tex_prepare(struct surf *t) {
 #include <unistd.h>
 static struct rstate cur_st;
 static struct msbuf *ms_get(struct surf *t);
+static int gpu_cmp_on(void) { static int v = -1; if (v < 0) v = getenv("VIPER_GPU_COMPARE") != NULL; return v; }
 static void capture_state(void) {
     struct rstate *S = &cur_st; memset(S, 0, sizeof *S);
     S->T = T; S->Z = Z; if (!T) return; S->tpf = tpf;
@@ -130,7 +131,7 @@ static void capture_state(void) {
     S->bp = T->bpp / 8; S->is565 = S->bp == 2 && tpf.rs == 11 && tpf.gb == 6 && tpf.bb == 5;
     S->clx0 = vp.x > 0 ? vp.x : 0; S->cly0 = vp.y > 0 ? vp.y : 0;
     S->clx1 = vp.x + vp.w < T->w ? vp.x + vp.w : T->w; S->cly1 = vp.y + vp.h < T->h ? vp.y + vp.h : T->h;
-    S->ms = gpu_active() ? NULL : ms_get(T);         /* the GPU path does its own multisampling */
+    S->ms = gpu_active() && !gpu_cmp_on() ? NULL : ms_get(T);   /* the GPU path does its own multisampling */
 }
 enum { AZ, AIW, AU, AV, AR, AG, AB, AA, ASR, ASG, ASB, AF, NATTR };
 
@@ -212,6 +213,7 @@ static inline __attribute__((always_inline)) u32 outpix(const struct rstate *S, 
  * samples are loaded from the guest surface the first time a batch touches it (the game may have drawn there in 2D) and
  * averaged back into the surface when the batch is flushed, before the game can look at the surface. */
 static int msaa_samples = 1;                           /* active sample count: 1 (off), 2, 4, 8 */
+int raster_msaa_samples(void) { return msaa_samples; }
 int msaa_want = 1;                                     /* requested by the settings; applied between batches */
 struct msbuf { int w, h, n; u16 *c, *z; u32 *pgen; };
 static u32 ms_gen = 1; static int ms_dbg;
@@ -463,7 +465,7 @@ static void apply_msaa(void) {
 static double now(void);
 extern double prof_raster;
 /* ---- GPU path and CPU/GPU comparison (VIPER_GPU_COMPARE=1, VIPER_GPU_DUMP=<flush>:<dir>) ---- */
-static int gpu_cmp = -1; static long cmp_flushes, cmp_px, cmp_diff, cmp_big; static int cmp_maxd;
+static long cmp_flushes, cmp_px, cmp_diff, cmp_big; static int cmp_maxd;
 static void write_ppm(const char *path, const u16 *px, int w, int h, int stride, const u16 *ref) {
     FILE *f = fopen(path, "wb"); if (!f) return;
     fprintf(f, "P6\n%d %d\n255\n", w, h);
@@ -479,8 +481,7 @@ static void write_ppm(const char *path, const u16 *px, int w, int h, int stride,
 static void cpu_bands(void);
 static int flush_gpu(void) {
     if (!gpu_active()) return 0;
-    if (gpu_cmp < 0) gpu_cmp = getenv("VIPER_GPU_COMPARE") != NULL;
-    if (!gpu_cmp) return gpu_flush(tq, ntq, sq, nsq, NULL);
+    if (!gpu_cmp_on()) return gpu_flush(tq, ntq, sq, nsq, NULL);
     struct surf *Tt = sq[0].T; if (!Tt || Tt->bpp != 16) return 0;
     int w = Tt->w, h = Tt->h; size_t n = (size_t)w * h;
     static u16 *gb, *cb0; static size_t gcap;
