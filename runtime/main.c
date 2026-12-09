@@ -20,6 +20,12 @@ int main(int argc, char **argv) {
     char buf[1100];
     if (!root) {
         static char def[1100]; const char *base = SDL_GetBasePath();
+        /* in an AppImage the program runs from its read-only mount: look next to the .AppImage file instead */
+        static char aibase[1024]; const char *ai = getenv("APPIMAGE");
+        if (ai && strlen(ai) < sizeof aibase) {
+            strcpy(aibase, ai); char *sl = strrchr(aibase, '/');
+            if (sl) { sl[1] = 0; base = aibase; }
+        }
         snprintf(def, sizeof def, "%sViper Racing", base ? base : "");
         snprintf(buf, sizeof buf, "%s/Data/race.bin", def);
         FILE *t = fopen(buf, "rb"); if (t) fclose(t);

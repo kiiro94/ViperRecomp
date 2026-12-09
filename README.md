@@ -105,6 +105,24 @@ current folder. The window's size follows Options > Graphics > Screen Resolution
 - The GPU renderer needs a Vulkan driver (Mesa's RADV, ANV or NVK, or NVIDIA's driver); without one the game uses the
   CPU renderer.
 
+## Linux: AppImage
+
+An AppImage is a single file that runs on most Linux distributions without installing anything: it brings its own
+SDL3 and needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, current Arch, SteamOS 3). After steps 1 to
+3 of the [Linux build](#steps), with podman or docker installed:
+
+```
+make appimage
+```
+
+This compiles the program inside an Ubuntu 22.04 container (built once from `tools/appimage/Containerfile`, with SDL3
+from source; the first run downloads the image and SDL3 and takes a few minutes), then packs
+`dist/ViperRecomp-x86_64.AppImage` with appimagetool (downloaded once into `build/ai/`). The icon is taken from your
+copy of the game.
+
+To play: put the AppImage next to your `Viper Racing` folder and run it (or double-click it), or pass the game folder as
+an argument, as with `build/viper`. Make it executable first if needed: `chmod +x ViperRecomp-x86_64.AppImage`.
+
 ## Windows: build
 
 The Windows version can be built on Windows itself, with MSYS2 (compiler, make, SDL3) and Python, or cross-compiled on
@@ -275,6 +293,8 @@ These run on Linux.
 | `tools/disasm.py` | disassembler: functions, jump tables, cross-references, into a SQLite database |
 | `tools/lift.py` | x86 to C translator (`VERSIONS`: what it hooks, per game version) |
 | `tools/gen.sh` | `make gen`: disassemble and translate each game folder into `build/<version>/` |
+| `tools/appimage.sh`, `tools/appimage/` | `make appimage`: container build environment and AppImage packing |
+| `tools/exeicon.py` | extracts the game's icon from `race.bin` as a PNG |
 | `runtime/ver.c` | the supported versions and, for each, every game address the runtime uses |
 | `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, renderers, audio, input, SDL front end |
 | `runtime/gpu.c`, `runtime/shaders/` | Vulkan renderer (SDL3 GPU API) and its shaders |

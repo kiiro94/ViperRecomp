@@ -565,3 +565,12 @@
 - Checked here: `make -n OS=Windows_NT` picks the native commands; the Windows Python 3.12 (embeddable, capstone
   5.0.7 / pefile wheels) under Wine ran gen.sh: same disassembly (9711 functions, 215242 insns) and C files identical
   to Linux's apart from CRLF. Not run: MSYS2 itself (pacman packages, its make and gcc) on a real Windows.
+
+## Linux AppImage (2026-12-09)
+- `make appimage` (tools/appimage.sh): compiles build/ai/viper in an Ubuntu 22.04 container (podman/docker, image from
+  tools/appimage/Containerfile: SDL3 3.4.22 from source in /opt/sdl3) -> glibc 2.35+. The host build needs glibc 2.38
+  (C23 __isoc23_strtol & co.) and Fedora's SDL3 2.43, too new to ship. AppDir: usr/bin/viper (rpath $ORIGIN/../lib),
+  usr/lib/libSDL3.so.0, AppRun, .desktop, icon from race.bin (tools/exeicon.py: 32x32 4bpp DIB scaled to 256).
+  appimagetool (continuous) runs with --appimage-extract-and-run, so no FUSE is needed to build.
+- main.c: without a game-dir argument, "Viper Racing" is looked for next to $APPIMAGE (the .AppImage file) rather
+  than next to the program, which is inside the read-only mount. Checked with the host build and a fake $APPIMAGE.

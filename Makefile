@@ -2,6 +2,7 @@
 # make gen        -> disassemble and translate the game: every folder in GAMES that exists, one translation per
 #                    version (build/v10, build/v11, build/v11c); the program then runs any of those versions
 # make OPT=-O2    -> optimized build
+# make appimage   -> dist/ViperRecomp-x86_64.AppImage (compiled in an Ubuntu 22.04 container: tools/appimage.sh)
 # make windows    -> build/win/viper.exe + dist/ViperRecomp-win64.zip: cross-compiled with MinGW-w64 on Linux, or
 #                    natively in MSYS2 on Windows
 # the tools' Python: a venv's, Linux / MSYS2 layout (.venv/bin) or Windows layout (.venv/Scripts)
@@ -39,8 +40,8 @@ $(B)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/ver.h
 $(B)/vers.stamp: FORCE
 	@mkdir -p $(B); [ "$$(cat $@ 2>/dev/null)" = '$(VERDEF)' ] || echo '$(VERDEF)' > $@
 FORCE:
-$(B)/ver.o $(B)/dbg/ver.o $(B)/win/ver.o: $(B)/vers.stamp
-$(B)/ver.o $(B)/dbg/ver.o: CFLAGS += $(VERDEF)
+$(B)/ver.o $(B)/dbg/ver.o $(B)/win/ver.o $(B)/ai/ver.o: $(B)/vers.stamp
+$(B)/ver.o $(B)/dbg/ver.o $(B)/ai/ver.o: CFLAGS += $(VERDEF)
 $(B)/win/ver.o: WCFLAGS += $(VERDEF)
 # GPU backend shaders: GLSL -> SPIR-V, embedded as C arrays (glslangValidator: Fedora glslang, Debian glslang-tools)
 SHADERS := runtime/shaders/d3d.vert $(addprefix runtime/shaders/,d3d.frag copy.frag hload.frag down.frag comp.frag)
@@ -48,7 +49,7 @@ $(B)/gpu_shaders.h: $(SHADERS)
 	@mkdir -p $(B)
 	for f in $(SHADERS); do n=$$(basename $$f | tr . _)_spv; glslangValidator -V --quiet --vn $$n $$f -o $(B)/$$n.h || exit 1; done
 	cat $(foreach f,$(SHADERS),$(B)/$(subst .,_,$(notdir $(f)))_spv.h) > $@
-$(B)/gpu.o $(B)/win/gpu.o: $(B)/gpu_shaders.h
+$(B)/gpu.o $(B)/win/gpu.o $(B)/ai/gpu.o: $(B)/gpu_shaders.h
 # the rasterizer's pixel loops: vectorization, inline floorf/ceilf (no errno); valid on any x86-64
 RASTOPT := -O3 -fno-math-errno
 $(B)/raster.o: RTOPT += $(RASTOPT)
@@ -68,6 +69,23 @@ $(B)/viper_dbg: $(DOBJS)
 	gcc -o $@ $^ -lm -lSDL3 -lpthread
 dbg: $(B)/viper_dbg
 .PHONY: dbg
+
+# ---- Linux AppImage. `make appimage` runs tools/appimage.sh, which runs `make ai-bin` inside the container (SDL3 in
+# /opt/sdl3 there) and packs the result; the binary finds the bundled libSDL3 through its rpath ($ORIGIN/../lib) ----
+AB      := $(B)/ai
+ASDL    ?= /opt/sdl3
+AOBJS   := $(GENOBJ:$(B)/%=$(AB)/%) $(patsubst %.c,$(AB)/%.o,$(RT))
+$(AB)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
+	@mkdir -p $(dir $@); gcc $(CFLAGS) -c $< -o $@
+$(AB)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/ver.h
+	@mkdir -p $(AB); gcc $(CFLAGS) $(RTOPT) -I runtime -I$(ASDL)/include -c $< -o $@
+$(AB)/raster.o: RTOPT += $(RASTOPT)
+$(AB)/viper: $(AOBJS)
+	gcc -o $@ $^ -L$(ASDL)/lib -lSDL3 -lm -lpthread -Wl,-rpath,'$$ORIGIN/../lib'
+ai-bin: $(AB)/viper
+appimage:
+	sh tools/appimage.sh
+.PHONY: ai-bin appimage
 
 # ---- Windows (cross-compiled with MinGW-w64: Fedora packages mingw64-gcc mingw64-SDL3) ----
 ifeq ($(OS),Windows_NT)
