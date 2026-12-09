@@ -6,7 +6,8 @@ n=0
 for g in "$@"; do
     exe="$g/Data/race.bin"
     if [ ! -f "$exe" ]; then echo "gen: skipping \"$g\" (no Data/race.bin)"; continue; fi
-    v=$($PY tools/lift.py "$exe" --print-version) || exit 1
+    v=$($PY tools/lift.py "$exe" --print-version | tr -d '\r') || exit 1      # (\r: Windows Python)
+    [ -n "$v" ] || exit 1
     echo "gen: \"$g\" is $v"
     mkdir -p analysis "$B/$v"
     $PY tools/disasm.py "$exe" "analysis/$v.db" > /dev/null || exit 1

@@ -1,9 +1,15 @@
-# make            -> build/viper (lifted game + shims)
+# make            -> build/viper (lifted game + shims); on Windows (MSYS2 UCRT64 shell): the Windows build below
 # make gen        -> disassemble and translate the game: every folder in GAMES that exists, one translation per
-#                    version (build/v10, build/v11); the program then runs any of those versions
+#                    version (build/v10, build/v11, build/v11c); the program then runs any of those versions
 # make OPT=-O2    -> optimized build
-# make windows    -> build/win/viper.exe (cross-compiled with MinGW-w64) + dist/ViperRecomp-win64.zip
+# make windows    -> build/win/viper.exe + dist/ViperRecomp-win64.zip: cross-compiled with MinGW-w64 on Linux, or
+#                    natively in MSYS2 on Windows
+# the tools' Python: a venv's, Linux / MSYS2 layout (.venv/bin) or Windows layout (.venv/Scripts)
+ifneq ($(wildcard .venv/Scripts/python.exe),)
+PY      ?= .venv/Scripts/python.exe -I
+else
 PY      ?= .venv/bin/python -I
+endif
 OPT     ?= -O0
 GAMES   ?= "Viper Racing" "viper_racing_1.1" "viper_racing_1.1_community_1.2.5"
 B       := build
@@ -18,7 +24,11 @@ GENSRC  := $(foreach d,$(VDIRS),$(wildcard $(d)/gen_0*.c))
 GENOBJ  := $(GENSRC:.c=.o) $(addsuffix /gen_tab.o,$(VDIRS))
 OBJS    := $(GENOBJ) $(patsubst %.c,$(B)/%.o,$(RT))
 
+ifeq ($(OS),Windows_NT)
+all: windows
+else
 all: $(B)/viper
+endif
 $(B)/viper: $(OBJS)
 	gcc -o $@ $^ -lm -lSDL3 -lpthread
 $(B)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
@@ -27,7 +37,7 @@ $(B)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/ver.h
 	gcc $(CFLAGS) $(RTOPT) -I runtime -c $< -o $@
 # rebuilt when the set of translations changes
 $(B)/vers.stamp: FORCE
-	@mkdir -p $(B); echo '$(VERDEF)' | cmp -s - $@ || echo '$(VERDEF)' > $@
+	@mkdir -p $(B); [ "$$(cat $@ 2>/dev/null)" = '$(VERDEF)' ] || echo '$(VERDEF)' > $@
 FORCE:
 $(B)/ver.o $(B)/dbg/ver.o $(B)/win/ver.o: $(B)/vers.stamp
 $(B)/ver.o $(B)/dbg/ver.o: CFLAGS += $(VERDEF)
@@ -60,7 +70,13 @@ dbg: $(B)/viper_dbg
 .PHONY: dbg
 
 # ---- Windows (cross-compiled with MinGW-w64: Fedora packages mingw64-gcc mingw64-SDL3) ----
+ifeq ($(OS),Windows_NT)
+# native: MSYS2's UCRT64 (or MINGW64) environment sets MINGW_PREFIX (/ucrt64), where its gcc and SDL3 live
+WCC     ?= gcc
+WSYS    ?= $(MINGW_PREFIX)
+else
 WCC     ?= x86_64-w64-mingw32-gcc
+endif
 WB      := $(B)/win
 WSYS    ?= /usr/x86_64-w64-mingw32/sys-root/mingw
 WCFLAGS := $(OPT) -w -I$(B) -D__USE_MINGW_ANSI_STDIO=1

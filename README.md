@@ -19,14 +19,15 @@ versions with a message.
 Differences you may notice:
 - 1.1 adds Sierra's fixes: replay controls usable at high resolutions, a mirror sized for the resolution, the
   `-nointro` flag, force-feedback strength, a garage lock-up and multiplayer fixes.
-- 1.1 community adds the rear-view mirror in more camera views (1.0 and 1.1 draw it only in the first three views),
-  16 controller buttons instead of 8, and several joysticks. Its third-party edit that puts the spoiler on every car is
-  undone here, so cars look as in 1.0 and 1.1.
+- 1.1 community adds 16 controller buttons instead of 8, and several joysticks. Its third-party edit that puts the
+  spoiler on every car is undone here, so cars look as in 1.0 and 1.1.
+- Rear-view mirror: 1.0 and 1.1 drew it only in the first three camera views; here every version draws it in views 0
+  to 7, as the community build does. In 1.0 it keeps its original fixed size, which is small at high resolutions.
 
 Sierra's patcher is a 16-bit Windows installer. On Linux it runs under a 32-bit Wine (Fedora: `wine-core.i686`); the
 64-bit-only Wine crashes on it.
 
-Both versions are built on Linux: the Windows version is cross-compiled with MinGW-w64.
+The Linux version is built on Linux; the Windows version on Windows (MSYS2) or cross-compiled on Linux.
 
 - Linux: [build](#linux-build), [run](#linux-run)
 - Windows: [build](#windows-build), [run](#windows-run)
@@ -106,20 +107,59 @@ current folder. The window's size follows Options > Graphics > Screen Resolution
 
 ## Windows: build
 
-The Windows version is cross-compiled on Linux. Install the [Linux requirements](#requirements) and do steps 1 to 3 of
-the [Linux build](#steps) first, then:
+The Windows version can be built on Windows itself, with MSYS2 (compiler, make, SDL3) and Python, or cross-compiled on
+Linux. Both produce `dist/ViperRecomp-win64/` (`viper.exe`, `SDL3.dll`, `README.txt`) and the same folder zipped as
+`dist/ViperRecomp-win64.zip`. The exe needs only `SDL3.dll` and standard Windows DLLs (the MinGW runtime is linked
+statically).
+
+### On Windows
+
+1. Install [MSYS2](https://www.msys2.org/) and [Python 3](https://www.python.org/downloads/windows/) (3.10 or newer;
+   in the installer, tick "Add python.exe to PATH" or keep the `py` launcher).
+2. Open **MSYS2 UCRT64** from the Start menu and install the build tools:
+
+   ```
+   pacman -S --needed git make zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-sdl3 mingw-w64-ucrt-x86_64-glslang
+   ```
+
+3. Still in that shell, clone the repository and put your copy of the game in it, in a folder named `Viper Racing`
+   (see the version table at the top; the other folder names work the same way):
+
+   ```
+   git clone https://github.com/kiiro94/ViperRecomp.git
+   cd ViperRecomp
+   cp -r "/c/Games/Viper Racing" .        # your game folder; C:\Games\... is /c/Games/... in MSYS2
+   ```
+
+4. Create the Python environment for the tools. This one step runs in a normal **Command Prompt or PowerShell**, in
+   the same folder (MSYS2's home is `C:\msys64\home\<you>`):
+
+   ```
+   py -m venv .venv
+   .venv\Scripts\pip install capstone pefile
+   ```
+
+5. Back in the MSYS2 UCRT64 shell: translate and compile. `make` picks up `.venv\Scripts\python.exe` and, on Windows,
+   builds the Windows version:
+
+   ```
+   make gen
+   make -j$(nproc) OPT=-O1
+   ```
+
+The program is `dist/ViperRecomp-win64/viper.exe`; see [Windows: run](#windows-run). The generated C files have
+Windows line endings there; that makes no difference.
+
+### Cross-compiling on Linux
+
+Install the [Linux requirements](#requirements) and do steps 1 to 3 of the [Linux build](#steps) first, then:
 
 ```
 sudo dnf install mingw64-gcc mingw64-SDL3        # Fedora; other distros: a MinGW-w64 gcc and an SDL3 MinGW build
 make -j$(nproc) OPT=-O1 windows
 ```
 
-This produces `dist/ViperRecomp-win64/` (`viper.exe`, `SDL3.dll`, `README.txt`) and the same folder zipped as
-`dist/ViperRecomp-win64.zip`. The exe needs only `SDL3.dll` and standard Windows DLLs (the MinGW runtime is linked
-statically). If SDL3 for MinGW is installed somewhere else, pass `WSYS=/path/to/mingw/sysroot`.
-
-Building natively on Windows (MSYS2 MinGW64 with gcc, make, python, glslang and SDL3) should work with the same commands,
-but has not been tested; the tested route is the cross-compile.
+If SDL3 for MinGW is installed somewhere else, pass `WSYS=/path/to/mingw/sysroot`.
 
 ## Windows: run
 

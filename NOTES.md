@@ -545,3 +545,23 @@
   several joysticks are community changes, not Sierra's.
 - lift.py: a function whose entry does not decode is junk (official 1.1 has a data word pointing into an instruction,
   0x455241).
+
+## Money and dates (2026-12-09)
+- GetCurrencyFormatA and GetDateFormatA were stubs returning 0: the career's funds (career screen, log book, upgrade
+  shop) showed nothing or stale memory, and item prices in the upgrade shop were missing; log.log said
+  "GetDateFormat fails". Both now format en-US (shim_kernel.c): currency per CURRENCYFMTA or "$1,234.00" defaults
+  (the game shows "$500", "$1,500"), dates per picture or "M/d/yyyy" / DATE_LONGDATE.
+
+## Mirror in every camera view for 1.0 and 1.1 (2026-12-09)
+- tools/disasm.py's byte-edit table (UNPATCH) now also holds deliberate changes: in the "mirror wanted?" function
+  (1.0 0x45dab0, 1.1 0x45de60) `cmp eax, 2; je` becomes `cmp eax, 7; jbe` (1.0 0x45dac4, 1.1 0x45de74), the community
+  build's change (0x45ea20); the functions are otherwise byte-identical. Checked in a race with camera view 4.
+
+## Building on Windows (2026-12-09)
+- Makefile: with OS=Windows_NT (any Windows shell) `make` builds the Windows target with WCC=gcc and
+  WSYS=$(MINGW_PREFIX) (MSYS2 UCRT64: /ucrt64, SDL3.dll in its bin); PY prefers .venv/Scripts/python.exe (a
+  python.org venv; MSYS2 has no Python capstone package, pip has win_amd64 wheels). vers.stamp no longer needs cmp.
+  tools/gen.sh strips the \r of Windows Python's output.
+- Checked here: `make -n OS=Windows_NT` picks the native commands; the Windows Python 3.12 (embeddable, capstone
+  5.0.7 / pefile wheels) under Wine ran gen.sh: same disassembly (9711 functions, 215242 insns) and C files identical
+  to Linux's apart from CRLF. Not run: MSYS2 itself (pacman packages, its make and gcc) on a real Windows.

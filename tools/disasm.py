@@ -47,7 +47,13 @@ class Image:
     # Third-party edits undone so the translation is the original game, per race.bin (PE timestamp):
     #  the community-patched 1.1 distributed by CGN (0x40e074ad, "v1.2.5 2016"): the car loader's `je` that skips the spoiler model (%ss.mod)
     #  unless the car's upgrades call for it is NOPed at 0x4673d7, so every car shows the spoiler (1.0 has the jump).
-    UNPATCH = {0x40e074ad: {0x4673d7: (b'\x90\x90', b'\x74\x27')}}
+    # Changes made on purpose, in the same table:
+    #  rear-view mirror in every camera view: 1.0 and 1.1 draw it only in views 0-2 (`cmp eax, 2; je` in the "mirror
+    #  wanted?" function: 1.0 0x45dab0, 1.1 0x45de60); the community build draws it in views 0-7 (`cmp eax, 7; jbe`),
+    #  which is copied here.
+    UNPATCH = {0x40e074ad: {0x4673d7: (b'\x90\x90', b'\x74\x27')},
+               0x362dfdc2: {0x45dac4: (b'\x02\x74', b'\x07\x76')},
+               0x36acae44: {0x45de74: (b'\x02\x74', b'\x07\x76')}}
 
     def unpatch(self):
         for va, (bad, good) in self.UNPATCH.get(self.stamp, {}).items():
@@ -55,7 +61,7 @@ class Image:
                 if sva <= va < sva + vs and data[va - sva:va - sva + len(bad)] == bad:
                     o = va - sva
                     self.secs[k] = (sva, vs, data[:o] + good + data[o + len(good):], nm, fl)
-                    print(f'[image] restored original bytes at 0x{va:x}', file=sys.stderr)
+                    print(f'[image] edited bytes at 0x{va:x}', file=sys.stderr)
 
     def sec(self, va):
         for s in self.secs:

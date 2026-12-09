@@ -214,8 +214,113 @@ SHIM(GetLocaleInfoA, 4) {                         /* (lcid, lctype, buf, cch) */
     if (A(3) < n) { last_error = 122; return 0; }
     memcpy(G + A(2), v, n); return n;
 }
-STUB(GetCurrencyFormatA, 6, 0)
-STUB(GetDateFormatA, 6, 0)
+/* Copy a result string to (buf, cch) the Win32 way: cch 0 asks for the size (with the terminator). */
+static u32 put_result(const char *v, u32 buf, u32 cch) {
+    u32 n = strlen(v) + 1;
+    if (!cch) return n;
+    if (cch < n) { last_error = 122; return 0; }                /* ERROR_INSUFFICIENT_BUFFER */
+    memcpy(G + buf, v, n); return n;
+}
+static const char *gstr(u32 p, char *tmp, size_t n) {           /* guest C string, bounded */
+    if (!p) return NULL;
+    size_t i = 0; for (; i + 1 < n && R8(p + i); i++) tmp[i] = R8(p + i);
+    tmp[i] = 0; return tmp;
+}
+/* GetCurrencyFormatA(lcid, flags, value, CURRENCYFMTA *fmt or NULL, buf, cch): value is a plain number string
+ * ("-1234.5"); en-US defaults: 2 decimals, groups of 3, "." / ",", "$1.00", "($1.00)". The game shows its money
+ * (career funds, upgrade prices) with it. */
+SHIM(GetCurrencyFormatA, 6) {
+    char vbuf[96], dsep_b[8], tsep_b[8], sym_b[16];
+    const char *v = gstr(A(2), vbuf, sizeof vbuf);
+    if (!v) { last_error = 87; return 0; }
+    u32 ndig = 2, lead = 1, group = 3, neg = 0, pos = 0;
+    const char *dsep = ".", *tsep = ",", *sym = "$";
+    if (A(3)) {
+        u32 f = A(3);
+        ndig = R32(f); lead = R32(f + 4); group = R32(f + 8);
+        dsep = gstr(R32(f + 12), dsep_b, sizeof dsep_b); tsep = gstr(R32(f + 16), tsep_b, sizeof tsep_b);
+        neg = R32(f + 20); pos = R32(f + 24); sym = gstr(R32(f + 28), sym_b, sizeof sym_b);
+        if (!dsep) dsep = "."; if (!tsep) tsep = ","; if (!sym) sym = "";
+        if (ndig > 9) ndig = 9;
+    }
+    /* parse: [-]digits[.digits] */
+    int minus = 0; const char *q = v;
+    while (*q == ' ') q++;
+    if (*q == '-') { minus = 1; q++; }
+    char ip[64] = "", fp[32] = ""; size_t ni = 0, nf = 0;
+    for (; *q >= '0' && *q <= '9' && ni + 1 < sizeof ip; q++) ip[ni++] = *q;
+    if (*q == '.') for (q++; *q >= '0' && *q <= '9' && nf + 1 < sizeof fp; q++) fp[nf++] = *q;
+    if (*q && *q != ' ') { last_error = 87; return 0; }          /* ERROR_INVALID_PARAMETER */
+    ip[ni] = 0; fp[nf] = 0;
+    /* round to ndig decimals (half up), carrying into the integer part */
+    char digits[100]; size_t nd = 0;
+    for (size_t i = 0; i < ni; i++) digits[nd++] = ip[i];
+    for (u32 i = 0; i < ndig; i++) digits[nd++] = i < nf ? fp[i] : '0';
+    if (nf > ndig && fp[ndig] >= '5') {
+        long k = (long)nd - 1;
+        while (k >= 0 && digits[k] == '9') digits[k--] = '0';
+        if (k >= 0) digits[k]++;
+        else { memmove(digits + 1, digits, nd); digits[0] = '1'; nd++; ni++; }
+    }
+    size_t intlen = nd - ndig;
+    /* strip leading zeros of the integer part */
+    size_t st = 0; while (st + 1 < intlen && digits[st] == '0') st++;
+    char num[160]; size_t o = 0;
+    if (intlen - st == 1 && digits[st] == '0' && !lead && ndig) { /* ".50" */ }
+    else if (intlen == 0) num[o++] = '0';
+    else for (size_t i = st; i < intlen; i++) {
+        num[o++] = digits[i];
+        size_t left = intlen - 1 - i;
+        if (group && left && left % group == 0) for (const char *t = tsep; *t && o < sizeof num - 8; t++) num[o++] = *t;
+    }
+    if (ndig) { for (const char *t = dsep; *t; t++) num[o++] = *t; for (size_t i = intlen; i < nd; i++) num[o++] = digits[i]; }
+    num[o] = 0;
+    int zero = 1; for (size_t i = 0; i < nd; i++) if (digits[i] != '0') zero = 0;
+    if (zero) minus = 0;
+    char out[200];
+    if (!minus) {
+        static const char *pf[] = { "%s%s", "%2$s%1$s", "%s %s", "%2$s %1$s" };
+        snprintf(out, sizeof out, pf[pos & 3], sym, num);
+    } else {
+        static const char *nf_[] = { "(%s%s)", "-%s%s", "%s-%s", "%s%s-", "(%2$s%1$s)", "-%2$s%1$s", "%2$s-%1$s", "%2$s%1$s-",
+                                     "-%2$s %1$s", "-%s %s", "%2$s %1$s-", "%s %s-", "%s -%s", "%2$s- %1$s", "(%s %s)", "(%2$s %1$s)" };
+        snprintf(out, sizeof out, nf_[neg & 15], sym, num);
+    }
+    return put_result(out, A(4), A(5));
+}
+/* GetDateFormatA(lcid, flags, SYSTEMTIME *date or NULL = today, picture or NULL, buf, cch): en-US pictures
+ * (short "M/d/yyyy", DATE_LONGDATE "dddd, MMMM dd, yyyy"), d dd ddd dddd M MM MMM MMMM y yy yyyy and 'quoted text'. */
+SHIM(GetDateFormatA, 6) {
+    static const char *mon[] = { "January", "February", "March", "April", "May", "June", "July", "August", "September",
+                                 "October", "November", "December" };
+    static const char *wd[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    int y, m, d, w;
+    if (A(2)) { u32 t = A(2); y = R16(t); m = R16(t + 2); w = R16(t + 4); d = R16(t + 6); }
+    else { time_t now = time(NULL); struct tm tm; localtime_r(&now, &tm); y = tm.tm_year + 1900; m = tm.tm_mon + 1; d = tm.tm_mday; w = tm.tm_wday; }
+    if (m < 1 || m > 12 || d < 1 || d > 31 || y < 1601) { last_error = 87; return 0; }
+    if (A(2)) {                                   /* weekday from the date (Sakamoto), as Windows ignores wDayOfWeek */
+        static const int t[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+        int yy = y - (m < 3); w = (yy + yy / 4 - yy / 100 + yy / 400 + t[m - 1] + d) % 7;
+    }
+    char pbuf[96]; const char *pic = gstr(A(3), pbuf, sizeof pbuf);
+    if (!pic) pic = (A(1) & 2) ? "dddd, MMMM dd, yyyy" : "M/d/yyyy";
+    char out[160]; size_t o = 0;
+    for (const char *c = pic; *c && o < sizeof out - 24; ) {
+        if (*c == '\'') { for (c++; *c && *c != '\''; c++) out[o++] = *c; if (*c) c++; continue; }
+        if (*c == 'd' || *c == 'M' || *c == 'y') {
+            char ch = *c; int n = 0; while (*c == ch) { c++; n++; }
+            if (ch == 'd') o += n == 1 ? sprintf(out + o, "%d", d) : n == 2 ? sprintf(out + o, "%02d", d)
+                              : n == 3 ? sprintf(out + o, "%.3s", wd[w]) : sprintf(out + o, "%s", wd[w]);
+            else if (ch == 'M') o += n == 1 ? sprintf(out + o, "%d", m) : n == 2 ? sprintf(out + o, "%02d", m)
+                              : n == 3 ? sprintf(out + o, "%.3s", mon[m - 1]) : sprintf(out + o, "%s", mon[m - 1]);
+            else o += n <= 2 ? sprintf(out + o, n == 1 ? "%d" : "%02d", y % 100) : sprintf(out + o, "%d", y);
+            continue;
+        }
+        out[o++] = *c++;
+    }
+    out[o] = 0;
+    return put_result(out, A(4), A(5));
+}
 SHIM(GetStringTypeA, 5) {   /* (locale, type, src, cch, out) */
     u32 src = A(2); s32 n = A(3); u32 out = A(4);
     if (n < 0) n = strlen(GS(src)) + 1;
