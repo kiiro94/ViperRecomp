@@ -37,12 +37,14 @@ __attribute__((weak)) void import_dispatch(unsigned idx) { fprintf(stderr, "impo
 /* hooks: host code run before/after a guest function reached through dispatch() (indirect calls, vtables) */
 #define MAXHOOK 16
 static struct { u32 a; void (*pre)(void); void (*post)(void); } hooks[MAXHOOK]; static int nhooks;
+int rt_hook_skip;                     /* set by a pre hook: skip the original (a plain `ret`, the caller pops the args) */
 void rt_hook(u32 a, void (*pre)(void), void (*post)(void)) { if (nhooks < MAXHOOK) { hooks[nhooks].a = a; hooks[nhooks].pre = pre; hooks[nhooks++].post = post; } }
 void dispatch(u32 t) {
     for (int i = 0; i < nhooks; i++) if (hooks[i].a == t) {
         u32 h = hooks[i].a; void (*post)(void) = hooks[i].post;
         if (hooks[i].pre) hooks[i].pre();
-        hooks[i].a = 0; dispatch(t); hooks[i].a = h;          /* run the original */
+        if (rt_hook_skip) { rt_hook_skip = 0; RA = R32(esp); esp += 4; }
+        else { hooks[i].a = 0; dispatch(t); hooks[i].a = h; } /* run the original */
         if (post) post();
         return;
     }

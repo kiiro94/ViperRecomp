@@ -56,6 +56,13 @@ static u32 g_rvar, g_rlist, g_rlabel;
  * monitor's size; the game's own resolutions are scaled up to the monitor's height. */
 static int fullscreen;
 static u32 g_fvar, g_flist, g_flabel;
+/* Frame rate: 0 = 62 (the game's own 16 ms tick), 1 = vsync (ticks as fast as the display's vsync lets the frames
+ * go), 2 = uncapped. The game's simulation runs on real time (QueryPerformanceCounter), not on the tick count. */
+static int fps_mode;
+static u32 g_pvar, g_plist, g_plabel;
+/* the values recomp.cfg holds: the VIPER_RENDERER / VIPER_FULLSCREEN / VIPER_FPS overrides change only the live ones */
+static int renderer_saved = 1, fullscreen_saved, fps_saved;
+static const char *const fps_names[3] = {"62", "vsync", "uncapped"};
 static u32 page;
 static u32 live_page;                            /* the graphics page while Options is open (built .. saved) */
 
@@ -71,6 +78,7 @@ static void cfg_load(void) {
         if (sscanf(line, "msaa %d", &v) == 1) msaa_index = index_of(v);
         if (sscanf(line, "renderer %15s", w) == 1) renderer_index = !strcmp(w, "gpu");
         if (sscanf(line, "fullscreen %15s", w) == 1) fullscreen = !strcmp(w, "on");
+        if (sscanf(line, "framerate %15s", w) == 1) for (int i = 0; i < 3; i++) if (!strcmp(w, fps_names[i])) fps_mode = i;
         if (sscanf(line, "custom %15s", w) == 1) custom_chosen = parse_size(w, &custom_w, &custom_h);
     }
     fclose(f);
@@ -80,8 +88,9 @@ static void cfg_save(void) {
     FILE *f = fopen(p, "w"); if (!f) { fprintf(stderr, "[gfxopts] cannot write %s\n", p); return; }
     fprintf(f, "# Settings of the recompiled build (not read by the original game)\n");
     if (msaa_index >= 0) fprintf(f, "msaa %d\n", msaa_values[msaa_index]);   /* only once chosen in the menu */
-    fprintf(f, "renderer %s\n", renderer_index ? "gpu" : "cpu");
-    fprintf(f, "fullscreen %s\n", fullscreen ? "on" : "off");
+    fprintf(f, "renderer %s\n", renderer_saved ? "gpu" : "cpu");
+    fprintf(f, "fullscreen %s\n", fullscreen_saved ? "on" : "off");
+    fprintf(f, "framerate %s\n", fps_names[fps_saved]);
     if (custom_chosen) fprintf(f, "custom %dx%d\n", custom_w, custom_h);
     fclose(f);
 }
@@ -129,6 +138,13 @@ static void gfx_post(void) {
     make_record(g_recs, 5, 0x1ed, 0x16a, g_flabel, 0, style);
     memcpy(G + g_recs + 56, G + 0x563828, 56);
     add_records(g_recs);
+    W32(g_pvar, fps_mode);                       /* Frame rate: 62 / SYNC / MAX, middle column under Mipmap */
+    make_record(g_recs, 8, 0xfa, 0x154, g_plist, g_pvar, 0x15);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
+    make_record(g_recs, 5, 0x12f, 0x156, g_plabel, 0, style);
+    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    add_records(g_recs);
     /* Screen Resolution: "Custom" radio under 1024 x 768 (radio 0x0c: text, value, &video_mode, style 8, as the game's)
      * and the size box after it (edit 0x09 as the main menu's name box: w, h, 1, -(max+1), buffer, style 9) */
     make_record_full(g_recs, 0xc, 0xc8, 0xaa, 0, 0, g_ctext, VM_CUSTOM, page + 0x18, 8);
@@ -171,9 +187,10 @@ static void res_apply(void) {
     }
 }
 int gfx_fullscreen(void) { return fullscreen; }
+int gfx_fps_mode(void) { return fps_mode; }
 /* Alt+Enter, or the menu: switch and save; the menu shows the new value */
 void gfx_set_fullscreen(int on) {
-    fullscreen = !!on; if (g_fvar) W32(g_fvar, fullscreen);
+    fullscreen = fullscreen_saved = !!on; if (g_fvar) W32(g_fvar, fullscreen);
     cfg_save();
     extern void sdl_apply_fullscreen(void); sdl_apply_fullscreen();
     res_apply();
@@ -255,11 +272,17 @@ void gfxopts_poll(void) {
         msaa_index = v; msaa_override = -1; msaa_apply();
         cfg_save();
     }
+    u32 pv = R32(g_pvar);
+    if (pv < 3 && (int)pv != fps_mode) {
+        fps_mode = fps_saved = pv; cfg_save();
+        extern void sdl_apply_vsync(void); sdl_apply_vsync();
+        fprintf(stderr, "[gfxopts] frame rate %s\n", fps_names[fps_mode]);
+    }
     u32 fv = R32(g_fvar);
     if (fv < 2 && (int)fv != fullscreen) gfx_set_fullscreen(fv);
     u32 r = R32(g_rvar);
     if (r < 2 && (int)r != renderer_shown) {
-        renderer_index = renderer_shown = r; renderer_want = r;
+        renderer_index = renderer_shown = r; renderer_want = r; renderer_saved = r;
         cfg_save();
     }
     if (msaa_effective() != msaa_shown) msaa_apply();   /* defaults follow the renderer */
@@ -268,6 +291,7 @@ void gfxopts_poll(void) {
 
 void gfxopts_init(void) {
     cfg_load();
+    renderer_saved = renderer_index; fullscreen_saved = fullscreen; fps_saved = fps_mode;
     const char *e = getenv("VIPER_MSAA");        /* override for testing; not saved */
     if (e) msaa_override = index_of(atoi(e));
     e = getenv("VIPER_RENDERER");                /* cpu | gpu, for this run only */
@@ -300,7 +324,14 @@ void gfxopts_init(void) {
     static const char flist[] = "OFF\0" "ON\0";
     g_flist = gh_alloc(sizeof flist + 1, 1); memcpy(G + g_flist, flist, sizeof flist);
     g_flabel = gh_alloc(16, 1); strcpy((char *)G + g_flabel, "Fullscreen");
+    e = getenv("VIPER_FPS");                     /* 62 / vsync / uncapped, this run only */
+    if (e) for (int i = 0; i < 3; i++) if (!strcmp(e, fps_names[i])) fps_mode = i;
+    g_pvar = gh_alloc(4, 1); W32(g_pvar, fps_mode);
+    static const char plist[] = "62\0" "SYNC\0" "MAX\0";      /* five letters overflow the box */
+    g_plist = gh_alloc(sizeof plist + 1, 1); memcpy(G + g_plist, plist, sizeof plist);
+    g_plabel = gh_alloc(16, 1); strcpy((char *)G + g_plabel, "Frame rate");
     g_recs = gh_alloc(2 * 56, 1);
+    { extern void camera_init(void); camera_init(); }
     rt_hook(0x47d900, gfx_pre, gfx_post);
     rt_hook(0x44f4c0, avail_pre, avail_post);
     rt_hook(0x448c10, setmode_pre, NULL);

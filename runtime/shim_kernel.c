@@ -161,7 +161,16 @@ SHIM(QueryPerformanceFrequency, 1) { W32(A(0), 1000000); W32(A(0) + 4, 0); retur
 SHIM(QueryPerformanceCounter, 1) { u64 t = now_us(); W32(A(0), (u32)t); W32(A(0) + 4, (u32)(t >> 32)); return 1; }
 SHIM(timeGetTime, 0) { return (u32)(now_us() / 1000); }
 STUB(timeKillEvent, 1, 0)
-SHIM(Sleep, 1) { if (A(0)) gsleep(A(0)); else gyield(); return 0; }
+/* The game's 16 ms tick (thread loop 0x414a80 running 0x416520) paces the frames: with Frame rate SYNC or MAX it
+ * does not sleep; the frames are then paced by the present (vsync) or not at all. */
+#define TICK_LOOP_RET 0x414af4u
+#define TICK_FN 0x416520u
+SHIM(Sleep, 1) {
+    extern int gfx_fps_mode(void);
+    if (A(0) && gfx_fps_mode() && R32(esp + 8) == TICK_LOOP_RET && R32(esp + 0x24) == TICK_FN) { gyield(); return 0; }
+    if (A(0)) gsleep(A(0)); else gyield();
+    return 0;
+}
 SHIM(GetLocalTime, 1) {
     time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
     u32 p = A(0); W16(p, tm.tm_year + 1900); W16(p + 2, tm.tm_mon + 1); W16(p + 4, tm.tm_wday); W16(p + 6, tm.tm_mday);

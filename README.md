@@ -148,6 +148,11 @@ the original game does not read (the Screen Resolution choice itself stays in th
   resized by hand.
 - *Top HUD strip*: with Custom or fullscreen (GPU renderer), the race view also fills the strip behind the top HUD
   instead of the game's black bar; the HUD panels stay on top. At 640 x 480, 800 x 600 and 1024 x 768 the bar stays.
+- *Frame rate*: 62 (the original: the game's 16 ms timer paces the frames), SYNC (frames follow the display's
+  refresh rate, with vsync) or MAX (no limit, no vsync; may tear). The game's simulation runs on real time, so
+  driving speeds and lap times are the same at any frame rate, and the camera keeps its original speed. Note that
+  the game moves its cars in fixed 16 ms physics steps and draws them where the last step left them, so above 62
+  fps cars and scenery still move 62.5 times a second.
 - *Fullscreen*: OFF (default) / ON, or press Alt+Enter at any time. Borderless: the window covers the whole monitor at
   the desktop's own resolution, so switching is instant. In fullscreen the game always renders at the monitor's
   resolution (e.g. 3440x1440 on an ultrawide, widescreen included) with the GPU renderer; Screen Resolution and the
@@ -162,6 +167,7 @@ the original game does not read (the Screen Resolution choice itself stays in th
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
 | `VIPER_RENDERER=cpu` / `gpu` | renderer for this run, overriding the saved setting (not saved) |
 | `VIPER_FULLSCREEN=0` / `1` | fullscreen for this run, until Alt+Enter or the menu changes it |
+| `VIPER_FPS=62` / `vsync` / `uncapped` | frame rate for this run (not saved) |
 | `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
 | `VIPER_RESOLUTION=2560x1440` | Custom size for this run, overriding the saved one (not saved); applies when Custom is selected |
 | `VIPER_THREADS=n` | CPU renderer worker threads (default: cores - 1) |

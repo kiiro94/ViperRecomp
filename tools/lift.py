@@ -25,7 +25,7 @@ CC = {'e': 'ZF', 'z': 'ZF', 'ne': '!ZF', 'nz': '!ZF', 'l': 'SF!=OF', 'nge': 'SF!
 JCC = {'j' + k for k in CC}
 # Direct calls to these go through dispatch() so the runtime can hook them (rt_hook), see runtime/gfxopts.c:
 # 0x44f4c0 video mode available?, 0x448c10 set video mode, 0x47e550 save the graphics options.
-HOOKED_CALLS = {0x44f4c0, 0x448c10, 0x47e550}
+HOOKED_CALLS = {0x44f4c0, 0x448c10, 0x47e550, 0x421370, 0x422ab0}
 FPSRC = {0: 'add', 1: 'mul', 4: 'sub', 5: 'subr', 6: 'div', 7: 'divr'}
 
 

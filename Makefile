@@ -8,7 +8,7 @@ EXE     := Viper Racing/Data/race.bin
 B       := build
 CFLAGS  := $(OPT) -w -I$(B) -g
 RTOPT   ?= -O2
-RT      := plat.c rt.c shim.c gfxopts.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c com.c sdl.c threads.c main.c
+RT      := plat.c rt.c shim.c gfxopts.c camera.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c com.c sdl.c threads.c main.c
 
 GENSRC  := $(wildcard $(B)/gen_0*.c)
 OBJS    := $(GENSRC:.c=.o) $(B)/gen_tab.o $(patsubst %.c,$(B)/%.o,$(RT))

@@ -52,6 +52,8 @@ Playing
   start and as soon as you change it (a typed Custom size applies on Enter or after a second); shrunk to fit your
   screen if needed. The window cannot be resized by hand.
 - With Custom or fullscreen the race view also fills the black bar behind the top HUD.
+- Frame rate (Options > Graphics): 62 is the original; SYNC follows your monitor's refresh rate (vsync); MAX has
+  no limit. The game runs at the same speed either way.
 - Fullscreen: Options > Graphics > Fullscreen, or Alt+Enter at any time. Borderless (the whole monitor at the
   desktop's resolution). In fullscreen the game always renders at your monitor's resolution; Screen Resolution and
   the Custom size only apply in a window.
@@ -74,6 +76,7 @@ Options are environment variables. Set them in a command prompt before starting,
   VIPER_MSAA=4          anti-aliasing for this run only (1, 2, 4 or 8), overriding the Options setting
   VIPER_RENDERER=gpu    renderer for this run only (cpu or gpu), overriding the Options setting
   VIPER_FULLSCREEN=1    fullscreen for this run (0 or 1)
+  VIPER_FPS=uncapped    frame rate for this run (62, vsync or uncapped)
   VIPER_RESOLUTION=2560x1440  Custom size for this run only (when Custom is selected)
   VIPER_PROF=1          print the frame rate
 

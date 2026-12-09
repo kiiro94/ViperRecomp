@@ -66,8 +66,13 @@ static void make_renderer(void) {
         else fprintf(stderr, "[sdl] GPU renderer for the window failed (%s), using SDL's default\n", SDL_GetError());
     }
     if (!ren && !(ren = SDL_CreateRenderer(win, NULL))) { fprintf(stderr, "SDL renderer: %s\n", SDL_GetError()); exit(1); }
-    SDL_SetRenderVSync(ren, 1);
+    extern int gfx_fps_mode(void);
+    SDL_SetRenderVSync(ren, gfx_fps_mode() == 2 ? 0 : 1);     /* Frame rate: uncapped presents without vsync */
     fprintf(stderr, "[sdl] presenting with %s\n", SDL_GetRendererName(ren));
+}
+void sdl_apply_vsync(void) {
+    extern int gfx_fps_mode(void);
+    if (ren) SDL_SetRenderVSync(ren, gfx_fps_mode() == 2 ? 0 : 1);
 }
 void sdl_gpu_device(SDL_GPUDevice *d) {           /* called once the Vulkan renderer's device exists */
     gdev = d;
@@ -200,16 +205,22 @@ static void save_shot(void) {                    /* the game's frame (hi-res ima
     if (s) { if (!SDL_SavePNG(s, shot_file)) fprintf(stderr, "[sdl] SavePNG: %s\n", SDL_GetError()); else fprintf(stderr, "[sdl] saved %s (frame %llu, %dx%d)\n", shot_file, (unsigned long long)frames, s->w, s->h); SDL_DestroySurface(s); }
 }
 
-/* scripted input for automated runs: VIPER_SCRIPT="frame:click:x,y;frame:key:VK;frame:shot:file.png" (logical 640x480 coords) */
+/* scripted input for automated runs: VIPER_SCRIPT="frame:click:x,y;frame:key:VK;frame:shot:file.png" (logical 640x480 coords).
+ * With VIPER_SCRIPT_MS=1 the numbers (and VIPER_EXIT_AFTER) are milliseconds since the window opened, not frames:
+ * the same script then does the same thing at any frame rate. */
+static int script_ms(void) { static int v = -1; if (v < 0) v = getenv("VIPER_SCRIPT_MS") != NULL; return v; }
+static u64 script_clock(void) { static u64 t0; if (!t0) t0 = SDL_GetTicks(); return script_ms() ? SDL_GetTicks() - t0 : frames; }
 static void run_script(void) {
-    static char *scr; static int init;
+    static char *scr; static int init; static unsigned char fired[512];
     if (!init) { init = 1; const char *e = getenv("VIPER_SCRIPT"); if (e) scr = strdup(e); }
     if (!scr) return;
-    char *dup = strdup(scr), *save = NULL;
+    u64 now = script_clock();
+    char *dup = strdup(scr), *save = NULL; int idx = -1;
     for (char *t = strtok_r(dup, ";", &save); t; t = strtok_r(NULL, ";", &save)) {
-        unsigned long long fr; char act[16], arg[256];
+        unsigned long long fr; char act[16], arg[256]; idx++;
         if (sscanf(t, "%llu:%15[^:]:%255s", &fr, act, arg) != 3) continue;
-        if (fr != frames) continue;
+        if (script_ms() ? (fr > now || (idx < 512 && fired[idx])) : fr != frames) continue;
+        if (idx < 512) fired[idx] = 1;
         fprintf(stderr, "[script] frame %llu: %s %s\n", fr, act, arg);
         if (!strcmp(act, "click")) {
             int x, y; sscanf(arg, "%d,%d", &x, &y); mouse_x = x; mouse_y = y; u32 lp = ((u32)y << 16) | (u16)x;
@@ -305,7 +316,7 @@ void present_hook(struct surf *f) {
     }
     SDL_RenderPresent(ren);
     sdl_pump();
-    if (exit_after && frames >= exit_after) { fprintf(stderr, "[sdl] exit after %llu frames\n", (unsigned long long)frames); fflush(NULL); exit(0); }
+    if (exit_after && script_clock() >= exit_after) { fprintf(stderr, "[sdl] exit after %llu frames\n", (unsigned long long)frames); fflush(NULL); exit(0); }
 }
 u64 sdl_frames(void) { return frames; }
 void sdl_window_shown(void) { ensure_window(); }

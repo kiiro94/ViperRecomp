@@ -395,3 +395,38 @@
   each compose, so screens without the race view keep their strip.
 - At the game's own resolutions (no hi-res target) nothing changes. RX 7800 XT 3440x1440 4x MSAA: 62 fps, raster
   15-17% (was 14-15%).
+
+## Frame rate (2026-12-09)
+- The 62 fps cap is the game's own: thread loop 0x414a80 (created by 0x4149f0 from 0x4164d0 with period 0x10 ms)
+  runs 0x416520, which calls the tick list at 0x4f2bc0 (race state machine 0x425eb0, 0x46e880, ...), then sleeps
+  period - elapsed (Sleep via 0x414cc0, return 0x414af4). The main thread draws and Flips once per tick.
+- The simulation uses real time (QueryPerformanceCounter through 0x413a20): at 2x ticks and uncapped, speed vs lap
+  time matches 62 within a few mph (37@3.3 s / 38@3.4 s; 44@3.0 s / 47@3.0 s; 79@9.8 s / 80@10.0 s; 88@11.2 s).
+- Options > Graphics > Frame rate (cycler at 0xfa,0x154): 62 / SYNC / MAX, saved as `framerate 62|vsync|uncapped`,
+  VIPER_FPS for a run. SYNC and MAX make that one Sleep (return 0x414af4, callback [esp+0x24] == 0x416520) a yield;
+  SYNC keeps SDL_SetRenderVSync(1) so the present paces the frames, MAX sets it to 0.
+- Measured (RX 7800 XT, 1024x768 4x MSAA): headless gamescope -r 144: SYNC 144.0 fps, MAX ~190, 62 62.3.
+  Offscreen MAX: GPU ~200-236, CPU renderer ~138 in a race; menus run at thousands of fps.
+- recomp.cfg now stores saved copies (renderer_saved, fullscreen_saved, fps_saved): the VIPER_RENDERER /
+  VIPER_FULLSCREEN / VIPER_FPS overrides were written to the file whenever another setting was saved.
+
+## Camera at frame rates above 62 (2026-12-09)
+- The race tick 0x420a10: 0x422ab0 (ecx 0x50b648) returns the physics steps due by real time (16 ms each), the
+  tick runs them (0x4212a0 + inc [0x50bc3c]), then calls the camera controller 0x421370 once (snapshot+4; camera
+  block 12 floats; mode at snapshot+0x34, return value at +0x38). The controller advances smoothing (0.95/0.05 at
+  0x421758), the countdown orbit and F5/F6 transitions per call.
+- runtime/camera.c (both functions in HOOKED_CALLS; rt_hook_skip lets a pre hook skip the original with a plain
+  ret): at 62 pass-through. At SYNC/MAX the controller runs only on ticks with >= 1 physics step and skipped ticks
+  get the last camera, so camera and cars change on the same ticks (measured: 375 joint changes in 6 s, none
+  apart). Outside normal racing (paused 0x50bf08, 0x50bc28, game mode [0x4d7028] != 1) 0x422ab0 returns 1 per
+  call regardless of time; there the call itself is let through once per 16 ms of real time.
+- First attempt (camera on its own 16 ms clock, interpolated relative to the car) stuttered when turning: the two
+  16 ms clocks drift against each other. Don't reintroduce a separate camera clock.
+- Finding: car+0x38 changes only every ~16 ms at any tick rate: physics steps at a fixed 62.5 Hz on real time, and
+  the cars are drawn at the last step's position (a car body's world matrix repeats for ~3 frames at 374 fps). So
+  SYNC/MAX do not add motion smoothness by themselves; that needs render interpolation of the cars (prev/cur
+  matrices per physics step, written interpolated around the frame's draw 0x45cc20 and restored after) plus the
+  camera computed at render time. Unknown yet: whether wheels/parts derive from car+0x38 at draw time.
+- Debugging aids used: a page-protection write watch (mprotect + single-step, host RIP -> lifted function name via
+  addr2line, guest return addresses from the guest stack) found 0x50d440 (view matrix) <- 0x44e100 <- camera
+  0x53de48 <- snapshot (0x425bd0) <- 0x421370. Script: VIPER_SCRIPT_MS=1 times VIPER_SCRIPT/VIPER_EXIT_AFTER in ms.
