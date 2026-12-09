@@ -697,6 +697,7 @@ COM(IDirect3DViewport2, Clear) {               /* (count, D3DRECT*, flags: 1 tar
         }
         if ((A(3) & 2) && t->ms) ms_clear_z(t, x0, y0, x1, y1);
         if (A(3) & 2) gpu_clear_z(t, x0, y0, x1, y1);
+        if ((A(3) & 1) && t->bpp == 16) gpu_clear_c(t, x0, y0, x1, y1, cpix);
     }
     return 0;
 }

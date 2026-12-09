@@ -21,5 +21,6 @@ int gpu_unavailable(void);                             /* Vulkan could not be se
 int gpu_active(void);                                  /* GPU renderer selected and working */
 int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t nsq, u16 *out_copy);
 void gpu_clear_z(struct surf *t, int x0, int y0, int x1, int y1);
+void gpu_clear_c(struct surf *t, int x0, int y0, int x1, int y1, u32 pix);
 void gpu_apply_setting(void);
 extern int renderer_want;                              /* 0 CPU, 1 GPU (settings) */

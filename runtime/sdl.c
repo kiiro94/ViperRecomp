@@ -15,6 +15,13 @@ unsigned sdl_enter_count;                         /* Enter presses (gfxopts.c: a
 static int tex_w, tex_h, tex_bpp;
 u8 di_keys[256];                                  /* DirectInput keyboard state (DIK_* index, 0x80 = down) */
 int mouse_x, mouse_y, mouse_buttons;
+/* what the window shows, for mouse coordinates: an lw x lh image (SDL logical presentation, letterboxed) in which the
+ * game's fw x fh frame occupies columns ox .. ox + cw (a widescreen hi-res image has extra columns on both sides) */
+static int pres_lw, pres_lh, pres_ox, pres_cw, pres_fw = 640, pres_fh = 480;
+static void set_presentation(int lw, int lh, int ox, int cw, int fw, int fh) {
+    if (lw != pres_lw || lh != pres_lh) SDL_SetRenderLogicalPresentation(ren, lw, lh, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    pres_lw = lw; pres_lh = lh; pres_ox = ox; pres_cw = cw; pres_fw = fw; pres_fh = fh;
+}
 static u64 frames;
 static int shot_at; static char shot_file[512]; static u64 exit_after;
 static int wshot_at; static char wshot_file[512];   /* what the window renderer drew (SDL_RenderReadPixels) */
@@ -136,6 +143,8 @@ void sdl_pump(void) {
         case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
             float x = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, y = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
             SDL_RenderCoordinatesFromWindow(ren, x, y, &x, &y);
+            if (pres_cw > 0 && pres_lh > 0) { x = (x - pres_ox) * pres_fw / pres_cw; y = y * pres_fh / pres_lh; }
+            if (x < 0) x = 0; if (x > pres_fw - 1) x = pres_fw - 1; if (y < 0) y = 0; if (y > pres_fh - 1) y = pres_fh - 1;
             mouse_x = (int)x; mouse_y = (int)y;
             u32 lp = ((u32)(u16)mouse_y << 16) | (u16)mouse_x;
             if (e.type == SDL_EVENT_MOUSE_MOTION) msg_post(0, 0x200, mouse_buttons, lp);
@@ -180,6 +189,12 @@ static void run_script(void) {
         } else if (!strcmp(act, "key")) {
             u32 vk = strtoul(arg, 0, 0); msg_post(0, 0x100, vk, 1); msg_post(0, 0x101, vk, 0xC0000001u);
             if (vk == 13) sdl_enter_count++;
+        } else if (!strcmp(act, "wclick")) {                    /* a left click at window coordinates, through SDL */
+            float x, y; sscanf(arg, "%f,%f", &x, &y); SDL_Event ev = {0};
+            ev.type = SDL_EVENT_MOUSE_MOTION; ev.motion.windowID = SDL_GetWindowID(win); ev.motion.x = x; ev.motion.y = y; SDL_PushEvent(&ev);
+            memset(&ev, 0, sizeof ev); ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev.button.windowID = SDL_GetWindowID(win);
+            ev.button.button = SDL_BUTTON_LEFT; ev.button.down = true; ev.button.x = x; ev.button.y = y; SDL_PushEvent(&ev);
+            ev.type = SDL_EVENT_MOUSE_BUTTON_UP; ev.button.down = false; SDL_PushEvent(&ev);
         } else if (!strcmp(act, "type")) {                      /* text, as WM_CHAR messages */
             for (const char *c = arg; *c; c++) msg_post(0, 0x102, (u8)*c, 1);
         } else if (!strcmp(act, "dik")) {                       /* hold a DirectInput key: dik:0xC8=1 / =0 */
@@ -204,7 +219,6 @@ void present_hook(struct surf *f) {
         SDL_PixelFormat pf = f->bpp == 16 ? SDL_PIXELFORMAT_RGB565 : f->bpp == 32 ? SDL_PIXELFORMAT_XRGB8888 : SDL_PIXELFORMAT_RGB24;
         tex = SDL_CreateTexture(ren, pf, SDL_TEXTUREACCESS_STREAMING, f->w, f->h);
         SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
-        SDL_SetRenderLogicalPresentation(ren, f->w, f->h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
         tex_w = f->w; tex_h = f->h; tex_bpp = f->bpp;
     }
     if (f->bpp == 8) {               /* palettized: expand through the attached palette */
@@ -214,8 +228,8 @@ void present_hook(struct surf *f) {
         SDL_UpdateTexture(tex, NULL, rgb, f->w * 4);
     } else SDL_UpdateTexture(tex, NULL, G + f->data, f->pitch);
     /* hi-res: the composed window image (gpu.c); through the GPU renderer it stays on the GPU, otherwise read back */
-    extern SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h); extern int gpu_compose_read(u32 *out);
-    int hw = 0, hh = 0; SDL_GPUTexture *ht = gpu_compose(f, present_back, &hw, &hh);
+    extern SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h, int *ox, int *cw); extern int gpu_compose_read(u32 *out);
+    int hw = 0, hh = 0, hox = 0, hcw = 0; SDL_GPUTexture *ht = gpu_compose(f, present_back, &hw, &hh, &hox, &hcw);
     hires_frame = 0;
     if (ht) {
         if (!htex || htex_w != hw || htex_h != hh || (ren_gpu && htex_src != (void *)ht)) {
@@ -240,6 +254,8 @@ void present_hook(struct surf *f) {
         }
         hires_frame = htex != NULL;
     }
+    if (hires_frame) set_presentation(hw, hh, hox, hcw, f->w, f->h);
+    else set_presentation(f->w, f->h, 0, f->w, f->w, f->h);
     SDL_RenderClear(ren);
     SDL_RenderTexture(ren, hires_frame ? htex : tex, NULL, NULL);
     frames++;

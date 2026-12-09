@@ -34,12 +34,16 @@ extern int render_res_w, render_res_h;
 static u32 g_ctext, g_ebuf;
 #define EBUF_MAX 11                              /* characters the size box accepts */
 static int desktop_h(void);
-/* parse "1920x1440" or "1440"; any width is turned 4:3 from the height (the game's frames are 4:3) */
+static int desktop_w_;
+/* parse "2560x1440" or "1440" (4:3); widths below 4:3 become 4:3 (the game's frames are 4:3), wider ones widescreen,
+ * up to 32:9 */
 static int parse_size(const char *v, int *w, int *h) {
     int a = 0, b = 0;
     if (sscanf(v, "%d%*[xX* ]%d", &a, &b) == 2) ; else if (sscanf(v, "%d", &b) == 1) a = 0; else return 0;
     if (b < 240 || b > 4320) return 0;
-    *h = b; *w = (b * 4 + 2) / 3;
+    int w43 = (b * 4 + 2) / 3, wmax = (b * 32 + 8) / 9;
+    *h = b; *w = a < w43 ? w43 : a > wmax ? wmax : a;
+    if (*w > 8192) return 0;
     return 1;
 }
 static int renderer_index = 1;                   /* 0 CPU, 1 GPU (default; falls back to CPU without Vulkan) */
@@ -136,7 +140,7 @@ static int desktop_h(void) {                     /* height of the primary displa
         h = 0;
         if (SDL_WasInit(SDL_INIT_VIDEO) || SDL_InitSubSystem(SDL_INIT_VIDEO)) {
             const SDL_DisplayMode *m = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
-            if (m) h = m->h;
+            if (m) { h = m->h; desktop_w_ = m->w; }
         }
     }
     return h;
@@ -236,7 +240,11 @@ void gfxopts_init(void) {
     renderer_want = renderer_index;
 
     read_game_mode();
-    if (!custom_h) { int dh = desktop_h(); custom_h = dh >= 480 ? dh : 1440; custom_w = (custom_h * 4 + 2) / 3; }
+    if (!custom_h) {                             /* not chosen yet: the desktop's size (4:3 at least, 32:9 at most) */
+        int dh = desktop_h(); char d[32];
+        snprintf(d, sizeof d, "%dx%d", dh >= 480 ? desktop_w_ : 1920, dh >= 480 ? dh : 1440);
+        if (!parse_size(d, &custom_w, &custom_h)) { custom_w = 1920; custom_h = 1440; }
+    }
     e = getenv("VIPER_RESOLUTION");              /* custom size for this run (WxH or height); not saved */
     if (e && !parse_size(e, &custom_override_w, &custom_override_h)) fprintf(stderr, "[gfxopts] VIPER_RESOLUTION=%s: not a size\n", e);
     g_var = gh_alloc(4, 1);

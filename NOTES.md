@@ -352,3 +352,18 @@
   `wshot:<file>` saves what the window renderer actually drew (SDL_RenderReadPixels).
 - RX 7800 XT, race at 4x MSAA: share of the frame in the renderer 9% (1024x768), 10% (1440x1080), 12% (1920x1440),
   15-16% (2880x2160), all at the 62 fps cap. Works headless on lavapipe and in the Windows build under Wine.
+
+## Widescreen (2026-12-09)
+- Custom sizes may be wider than 4:3 (parse_size: 4:3 .. 32:9; default the desktop's size). Hor+: the game still
+  renders its 4:3 frame (1024x768); the hi-res image is the chosen size, the surface mapped to its centre
+  (x -> ox + x * cw / w, cw = w * hh / h; gpu.c target_size / hx). The game sends untransformed LVERTEX geometry and
+  raster.c clips only at the near plane, so triangles beyond the 4:3 view reach gpu.c; batches whose clip rect spans
+  the surface's full width (the race view; not the mirror, a sub-rect) are clipped to the whole hi-res width
+  (ext0/ext1) and their scissors, depth clears and colour clears (gpu_clear_c, hload mode 2) extend to the sides.
+  The game's own culling did not show missing objects at the sides in race shots (city track, 2560x1440, 3440x1440).
+- comp.frag: side columns show the hi-res image, or the frame's edge pixel where the game's 2D covers it on that row
+  (the black band behind the top HUD, fades), so 2D bands continue across. Menus without 3D are letterboxed by SDL;
+  menus with 3D get a hi-res image with black sides (hload mode 1 on a fresh image).
+- sdl.c: logical presentation = the shown image (hi-res or the game's frame); mouse coordinates are mapped through
+  the centre rectangle (pres_ox, pres_cw). Script action `wclick:x,y` sends a real SDL click at window coordinates.
+- RX 7800 XT, 4x MSAA: 12% of the frame in the renderer at 2560x1440, 14-15% at 3440x1440, 62 fps.

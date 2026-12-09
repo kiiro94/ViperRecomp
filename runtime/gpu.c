@@ -22,7 +22,11 @@
  *     are copied into the hi-res image, upscaled (hload.frag); the batch is drawn at the hi-res size; the 1x result
  *     for the game's memory is the box-filtered hi-res image (down.frag), read back as usual;
  *   - at presentation, gpu_compose() builds the window image: the hi-res pixel where the flipped frame still holds
- *     the GPU's 1x result, else the game's own pixel, upscaled (HUD, text: comp.frag). */
+ *     the GPU's 1x result, else the game's own pixel, upscaled (HUD, text: comp.frag).
+ * Widescreen (a custom size wider than 4:3): the surface maps to the centre of the hi-res image (x -> ox + x * cw / w,
+ * same scale vertically). Batches whose clip rectangle spans the surface's full width (the race view, not the mirror)
+ * are clipped to the whole hi-res width instead, so the geometry the game sends beyond its 4:3 view fills the sides
+ * (hor+); full-width colour and depth clears extend to the sides too. */
 #include "raster.h"
 #include <SDL3/SDL.h>
 #include <stddef.h>
@@ -43,8 +47,8 @@ static SDL_GPUBuffer *vbuf; static u32 vcap;
 
 struct gtex { SDL_GPUTexture *t, *k; int w, h; u32 ver; int has_key; };
 #define MAXCLR 16
-struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms, *hi[2], *zh; int w, h, n, hw, hh, hcur, hfresh; unsigned drawn_seq;
-             int nclr, clr_all; int clr[MAXCLR][4]; };
+struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms, *hi[2], *zh; int w, h, n, hw, hh, ox, cw, hcur, hfresh; unsigned drawn_seq;
+             int nclr, clr_all; int clr[MAXCLR][4]; int ncc; int cc[MAXCLR][5]; };
 
 struct gvert { float pos[4], uv[2], col[4], spec[4]; };
 #define AL(n) (((n) + 255u) & ~255u)
@@ -106,17 +110,29 @@ void gpu_apply_setting(void) {
 int raster_msaa_samples(void);
 int raster_gpu_compare(void);
 int render_res_w, render_res_h;                        /* Options > Graphics > Resolution (gfxopts.c); 0 = the game's own */
-/* the size the 3D of a w x h surface is drawn at: the chosen width, same aspect; never below the surface itself, and
- * the surface's own size in compare mode (which checks against the 1x CPU result) */
-static void target_size(int w, int h, int *hw, int *hh) {
-    *hw = w; *hh = h;
-    if (raster_gpu_compare() || render_res_w <= w || render_res_w > 8192) return;
-    *hw = render_res_w; *hh = (int)((long long)h * render_res_w / w);
+/* the hi-res image for a w x h surface: height = the chosen height (never below the surface's), the surface scaled to
+ * it in the centre (cw wide), the image as wide as the chosen aspect asks (never narrower than the surface's). The
+ * surface's own size in compare mode (which checks against the 1x CPU result). */
+static void target_size(int w, int h, int *hw, int *hh, int *cw) {
+    *hw = *cw = w; *hh = h;
+    if (raster_gpu_compare() || render_res_w <= 0 || render_res_h <= 0) return;
+    int H = render_res_h > h ? render_res_h : h;
+    int C = (int)(((long long)w * H + h / 2) / h);
+    int Wd = (int)(((long long)render_res_w * H + render_res_h / 2) / render_res_h);
+    if (Wd < C) Wd = C;
+    if (Wd > 8192 || H > 8192) return;
+    *hw = Wd; *hh = H; *cw = C;
 }
 /* surface coordinate -> hi-res coordinate (pixel edges) */
-static int hx(const struct grt *g, int x) { return (int)(((long long)x * g->hw + g->w / 2) / g->w); }
+static int hx(const struct grt *g, int x) { return g->ox + (int)(((long long)x * g->cw + g->w / 2) / g->w); }
 static int hy(const struct grt *g, int y) { return (int)(((long long)y * g->hh + g->h / 2) / g->h); }
 static SDL_Rect hrect(const struct grt *g, int x0, int y0, int x1, int y1) { SDL_Rect r = {hx(g, x0), hy(g, y0), hx(g, x1) - hx(g, x0), hy(g, y1) - hy(g, y0)}; return r; }
+/* the same, but a rectangle spanning the surface's full width spans the whole hi-res width (widescreen sides) */
+static SDL_Rect hrect_ext(const struct grt *g, int x0, int y0, int x1, int y1) {
+    SDL_Rect r = hrect(g, x0, y0, x1, y1);
+    if (x0 <= 0 && x1 >= g->w) { r.x = 0; r.w = g->hw; }
+    return r;
+}
 static SDL_GPUSampleCount sc_of(int n) { return n >= 8 ? SDL_GPU_SAMPLECOUNT_8 : n >= 4 ? SDL_GPU_SAMPLECOUNT_4 : n >= 2 ? SDL_GPU_SAMPLECOUNT_2 : SDL_GPU_SAMPLECOUNT_1; }
 static int ms_ok(int n) {
     return SDL_GPUTextureSupportsSampleCount(dev, SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM, sc_of(n)) &&
@@ -152,11 +168,11 @@ static SDL_GPUTexture *mk(int w, int h, SDL_GPUTextureFormat f, SDL_GPUTextureUs
     return SDL_CreateGPUTexture(dev, &ti);
 }
 /* the textures for n samples at hi-res size hw x hh; on failure the target falls back to 1 sample at its own size */
-static int ensure_cfg(struct grt *g, int n, int hw, int hh) {
-    if (n == g->n && hw == g->hw && hh == g->hh) return 1;
+static int ensure_cfg(struct grt *g, int n, int hw, int hh, int cw) {
+    if (n == g->n && hw == g->hw && hh == g->hh && cw == g->cw) return 1;
     release_cfg(g);
-    g->clr_all = 1; g->hfresh = 1;                        /* depth and hi-res content start over */
-    g->n = n; g->hw = hw; g->hh = hh;
+    g->clr_all = 1; g->hfresh = 1; g->ncc = 0;            /* depth and hi-res content start over */
+    g->n = n; g->hw = hw; g->hh = hh; g->cw = cw; g->ox = (hw - cw) / 2;
     int hires = hw != g->w || hh != g->h;
     if (n == 1 && !hires) return 1;
     int W = hw, H = hh, ok = 1;
@@ -167,19 +183,19 @@ static int ensure_cfg(struct grt *g, int n, int hw, int hh) {
     else if (hires) ok &= !!(g->zh = mk(W, H, D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 1));
     if (!ok) {
         fprintf(stderr, "[gpu] %dx%d target with %dx MSAA failed (%s): drawing at 1x without MSAA\n", W, H, n, SDL_GetError());
-        release_cfg(g); g->n = 1; g->hw = g->w; g->hh = g->h; return 0;
+        release_cfg(g); g->n = 1; g->hw = g->cw = g->w; g->hh = g->h; g->ox = 0; return 0;
     }
     g->hcur = 0;
-    fprintf(stderr, "[gpu] %dx%d target for a %dx%d surface, %dx MSAA\n", W, H, g->w, g->h, n);
+    fprintf(stderr, "[gpu] %dx%d target for a %dx%d surface%s, %dx MSAA\n", W, H, g->w, g->h, g->ox ? " (widescreen)" : "", n);
     return 1;
 }
-static struct grt *target_of(struct surf *t, int n, int hw, int hh) {
+static struct grt *target_of(struct surf *t, int n, int hw, int hh, int cw) {
     struct grt *g = t->grt;
     if (g && (g->w != t->w || g->h != t->h)) {
         rel(&g->c); rel(&g->z); release_cfg(g); free(g); g = t->grt = NULL;
     }
-    if (g) { ensure_cfg(g, n, hw, hh); return g; }
-    g = calloc(1, sizeof *g); g->w = t->w; g->h = t->h; g->clr_all = 1; g->n = 1; g->hw = t->w; g->hh = t->h;
+    if (g) { ensure_cfg(g, n, hw, hh, cw); return g; }
+    g = calloc(1, sizeof *g); g->w = t->w; g->h = t->h; g->clr_all = 1; g->n = 1; g->hw = g->cw = t->w; g->hh = t->h;
     SDL_GPUTextureCreateInfo ti = {0};
     ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = t->w; ti.height = t->h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
     ti.format = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM; ti.usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER;
@@ -191,7 +207,7 @@ static struct grt *target_of(struct surf *t, int n, int hw, int hh) {
         if (g->c) SDL_ReleaseGPUTexture(dev, g->c); if (g->z) SDL_ReleaseGPUTexture(dev, g->z); free(g); return NULL;
     }
     t->grt = g;
-    ensure_cfg(g, n, hw, hh);
+    ensure_cfg(g, n, hw, hh, cw);
     return g;
 }
 void gpu_clear_z(struct surf *t, int x0, int y0, int x1, int y1) {
@@ -202,6 +218,14 @@ void gpu_clear_z(struct surf *t, int x0, int y0, int x1, int y1) {
     if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > g->w) x1 = g->w; if (y1 > g->h) y1 = g->h;
     if (x0 >= x1 || y0 >= y1) return;
     int *r = g->clr[g->nclr++]; r[0] = x0; r[1] = y0; r[2] = x1; r[3] = y1;
+}
+/* a colour clear of the surface (Viewport::Clear): full-width rectangles also clear the hi-res image's side columns
+ * (the centre takes the cleared surface pixels at the next batch as usual) */
+void gpu_clear_c(struct surf *t, int x0, int y0, int x1, int y1, u32 pix) {
+    struct grt *g = t->grt; if (!g || !g->ox || x0 > 0 || x1 < g->w) return;
+    if (y0 < 0) y0 = 0; if (y1 > g->h) y1 = g->h; if (y0 >= y1) return;
+    if (g->ncc == MAXCLR) g->ncc = MAXCLR - 1;               /* keep the latest */
+    int *r = g->cc[g->ncc++]; r[0] = 0; r[1] = y0; r[2] = g->w; r[3] = y1; r[4] = (int)(pix & 0xffff);
 }
 /* upload the texture caches of t into the copy pass when they changed; bytes are staged at *off in the upload buffer */
 static struct gtex *texture_of(struct surf *t) {
@@ -360,9 +384,12 @@ static struct gvert *verts; static size_t vcapn;
 struct run { int st, first, count; };
 static struct run *runs; static size_t ncap_runs;
 
+/* surface x -> clip x: (ox + x * kx) / HW * 2 - 1, i.e. nx = x * mx + bx */
+static float map_mx = 2.0f / 640, map_bx = -1;
 static inline void push_vert(struct gvert *o, const struct svx *s, const struct svx *flat, float W, float H) {
+    (void)W;
     float iw = s->iw > 0 ? s->iw : 1, w = 1 / iw;
-    float nx = s->x / W * 2 - 1, ny = 1 - s->y / H * 2;
+    float nx = s->x * map_mx + map_bx, ny = 1 - s->y / H * 2;
     o->pos[0] = nx * w; o->pos[1] = ny * w; o->pos[2] = s->z * w; o->pos[3] = w;
     o->uv[0] = s->uw / iw; o->uv[1] = s->vw / iw;
     const struct svx *c = flat ? flat : s;
@@ -408,6 +435,17 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     int W = T->w, H = T->h, hasz = sq[0].Z != NULL;
     for (size_t i = 0; i < nsq; i++) if ((sq[i].Z != NULL) != hasz) return 0;
 
+    /* the target and its hi-res size (needed to clip and map the triangles) */
+    int ns = samples_for(raster_msaa_samples()), HW, HH, CW; target_size(W, H, &HW, &HH, &CW);
+    if (ns > 1 && (!aux_pipeline(ns, 1, hasz) || (hasz && !aux_pipeline(ns, 0, 1)))) ns = 1;
+    struct grt *g = target_of(T, ns, HW, HH, CW);
+    if (!g) return 0;
+    ns = g->n; HW = g->hw; HH = g->hh; CW = g->cw;        /* what could be created */
+    int hires = HW != W || HH != H;
+    map_mx = 2.0f * CW / W / HW; map_bx = 2.0f * g->ox / HW - 1;
+    /* full-width clip rectangles reach the hi-res image's edges: in surface units */
+    float ext0 = -(float)g->ox * W / CW, ext1 = W + (float)(HW - g->ox - CW) * W / CW;
+
     /* triangles -> vertices (culled like raster_tri_band), runs of equal state; region the batch can touch */
     if (vcapn < ntq * 15 + 3) { vcapn = ntq * 15 + 1024; verts = realloc(verts, vcapn * sizeof *verts); }   /* up to 7-gons */
     if (ncap_runs < ntq + 1) { ncap_runs = ntq + 64; runs = realloc(runs, ncap_runs * sizeof *runs); }
@@ -421,20 +459,23 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         if ((S->cull == 2 && area > 0) || (S->cull == 3 && area < 0)) continue;
         int cx0 = S->clx0 > 0 ? S->clx0 : 0, cy0 = S->cly0 > 0 ? S->cly0 : 0, cx1 = S->clx1 < W ? S->clx1 : W, cy1 = S->cly1 < H ? S->cly1 : H;
         if (cx0 >= cx1 || cy0 >= cy1) continue;
+        int wide = g->ox && cx0 == 0 && cx1 == W;            /* full width: reaches the widescreen sides */
+        float fcx0 = wide ? ext0 : (float)cx0, fcx1 = wide ? ext1 : (float)cx1;
         int bad = 0;
         for (int k = 0; k < 3; k++) { const struct svx *v = &tq[i].v[k];
             bad |= !isfinite(v->z) || !isfinite(v->iw) || !(v->iw > 0) || !isfinite(v->uw) || !isfinite(v->vw); }
         if (bad) continue;
         float fx0 = fminf(a->x, fminf(b->x, c->x)), fx1 = fmaxf(a->x, fmaxf(b->x, c->x));
         float fy0 = fminf(a->y, fminf(b->y, c->y)), fy1 = fmaxf(a->y, fmaxf(b->y, c->y));
+        if (fx1 < fcx0 || fx0 > fcx1 || fy1 < cy0 || fy0 > cy1) continue;
         int bx0 = (int)floorf(fx0), by0 = (int)floorf(fy0), bx1 = (int)ceilf(fx1) + 1, by1 = (int)ceilf(fy1) + 1;
         if (bx0 < cx0) bx0 = cx0; if (by0 < cy0) by0 = cy0; if (bx1 > cx1) bx1 = cx1; if (by1 > cy1) by1 = cy1;
-        if (bx0 >= bx1 || by0 >= by1) continue;
-        if (bx0 < rx0) rx0 = bx0; if (by0 < ry0) ry0 = by0; if (bx1 > rx1) rx1 = bx1; if (by1 > ry1) ry1 = by1;
+        if (bx0 >= bx1 || by0 >= by1) { if (!wide || by0 >= by1) continue; }   /* only in the sides: no surface region */
+        else { if (bx0 < rx0) rx0 = bx0; if (by0 < ry0) ry0 = by0; if (bx1 > rx1) rx1 = bx1; if (by1 > ry1) ry1 = by1; }
         struct svx flatv = *a;                       /* flat shading: the first vertex's colours, before clipping */
         const struct svx *flat = S->gour ? NULL : &flatv;
         struct svx poly[9];
-        int np = clip_rect(tq[i].v, poly, (float)cx0, (float)cy0, (float)cx1, (float)cy1);
+        int np = clip_rect(tq[i].v, poly, fcx0, (float)cy0, fcx1, (float)cy1);
         if (np < 3) continue;
         int first = (int)nv;
         for (int k = 1; k + 1 < np; k++) {
@@ -450,13 +491,8 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     int zclear_first = (int)nv;
     fill_fs_tri(&verts[nv]);
     size_t nv_all = nv + 3;
-    int ns = samples_for(raster_msaa_samples()), HW, HH; target_size(W, H, &HW, &HH);
-    if (ns > 1 && (!aux_pipeline(ns, 1, hasz) || (hasz && !aux_pipeline(ns, 0, 1)))) ns = 1;
-    struct grt *g = target_of(T, ns, HW, HH);
-    if (!g) return 0;
-    ns = g->n; HW = g->hw; HH = g->hh;                    /* what could be created */
-    int hires = HW != W || HH != H;
     if (hires && g->hfresh) { rx0 = ry0 = 0; rx1 = W; ry1 = H; }   /* new hi-res image: load the whole surface */
+    if (rx0 >= rx1 || ry0 >= ry1) { rx0 = ry0 = 0; rx1 = ry1 = 1; } /* drawn only in the sides: a token region */
     int rw = rx1 - rx0, rh = ry1 - ry0;
 
     /* textures that need (re)uploading */
@@ -517,11 +553,17 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     SDL_EndGPUCopyPass(cp);
 
     SDL_Rect rk = hrect(g, rx0, ry0, rx1, ry1);
-    int uu[8] = {W, H, HW, HH, 0, 0, 0, 0};
+    int uu[8] = {W, H, HW, HH, 0, g->ox, CW, 0};
     if (hires) {                                          /* hi-res: take over what the game's 2D code changed */
         uu[4] = g->hfresh; SDL_GPUTexture *tx[2] = {g->src, g->c};
-        fs_pass(cb, g->hi[g->hcur], HW, HH, SDL_GPU_LOADOP_LOAD, p_hload, tx, 2, uu, &rk);
-        uu[4] = 0;
+        fs_pass(cb, g->hi[g->hcur], HW, HH, SDL_GPU_LOADOP_LOAD, p_hload, tx, 2, uu, g->hfresh ? NULL : &rk);
+        for (int i = 0; i < g->ncc; i++) {                /* full-width colour clears: the side columns */
+            int *r = g->cc[i]; SDL_Rect sc = hrect_ext(g, r[0], r[1], r[2], r[3]);
+            uu[4] = 2; uu[7] = r[4];
+            if (sc.w > 0 && sc.h > 0) fs_pass(cb, g->hi[g->hcur], HW, HH, SDL_GPU_LOADOP_LOAD, p_hload, tx, 2, uu, &sc);
+        }
+        g->ncc = 0;
+        uu[4] = 0; uu[7] = 0;
         g->hfresh = 0;
     }
     SDL_GPUTexture *base = hires ? g->hi[g->hcur] : g->c;  /* the image this batch draws over */
@@ -550,7 +592,7 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         struct gunif u = {0}; SDL_PushGPUFragmentUniformData(cb, 0, &u, sizeof u);
         for (int i = 0; i < g->nclr; i++) {
             int *r = g->clr[i];
-            SDL_Rect sc = hrect(g, r[0], r[1], r[2], r[3]); if (sc.w <= 0 || sc.h <= 0) continue;
+            SDL_Rect sc = hrect_ext(g, r[0], r[1], r[2], r[3]); if (sc.w <= 0 || sc.h <= 0) continue;
             SDL_SetGPUScissor(rp, &sc);
             SDL_DrawGPUPrimitives(rp, 3, 1, zclear_first, 0);
         }
@@ -564,7 +606,7 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
         SDL_GPUGraphicsPipeline *p = pipeline(&k); if (!p) continue;
         if (p != curp) { SDL_BindGPUGraphicsPipeline(rp, p); curp = p; }
         int cx0 = S->clx0 > 0 ? S->clx0 : 0, cy0 = S->cly0 > 0 ? S->cly0 : 0, cx1 = S->clx1 < W ? S->clx1 : W, cy1 = S->cly1 < H ? S->cly1 : H;
-        SDL_Rect sc = hrect(g, cx0, cy0, cx1, cy1); SDL_SetGPUScissor(rp, &sc);
+        SDL_Rect sc = hrect_ext(g, cx0, cy0, cx1, cy1); SDL_SetGPUScissor(rp, &sc);
         struct gtex *gt = (S->tex && S->tc) ? S->tex->gtex : NULL;
         SDL_GPUTextureSamplerBinding tsb[2] = {{gt ? gt->t : dummy_tex, smp}, {gt ? gt->k : dummy_key, smp}};
         SDL_BindGPUFragmentSamplers(rp, 0, tsb, 2);
@@ -602,7 +644,7 @@ static SDL_GPUTexture *comp_out; static int comp_w, comp_h; static int comp_vali
 /* Called once per presented frame, with the flipped surface (front) and the surface the frame was drawn into (back,
  * which owns the GPU target). Returns the window image at k x the game's resolution, or NULL to present the game's
  * frame as it is (1x, no 3D drawn this frame, CPU renderer, ...). */
-SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h) {
+SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h, int *ox, int *cw) {
     unsigned seq = present_seq++;
     comp_valid = 0;
     if (!gpu_active() || !dev || !front || !back || front->bpp != 16) return NULL;
@@ -627,10 +669,10 @@ SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *
       SDL_GPUTextureRegion dst = {0}; dst.texture = g->src; dst.w = g->w; dst.h = g->h; dst.d = 1;
       SDL_UploadToGPUTexture(cp, &src, &dst, true); }
     SDL_EndGPUCopyPass(cp);
-    int u[8] = {g->w, g->h, W, H, 0, 0, 0, 0}; SDL_GPUTexture *tx[3] = {g->src, g->c, g->hi[g->hcur]};
+    int u[8] = {g->w, g->h, W, H, 0, g->ox, g->cw, 0}; SDL_GPUTexture *tx[3] = {g->src, g->c, g->hi[g->hcur]};
     fs_pass(cb, comp_out, W, H, SDL_GPU_LOADOP_DONT_CARE, p_comp, tx, 3, u, NULL);
     if (!SDL_SubmitGPUCommandBuffer(cb)) return NULL;
-    comp_valid = 1; *w = W; *h = H;
+    comp_valid = 1; *w = W; *h = H; *ox = g->ox; *cw = g->cw;
     return comp_out;
 }
 /* the last window image as ARGB8888 pixels (screenshots, and presenting without the GPU renderer); synchronous */

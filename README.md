@@ -136,11 +136,12 @@ the original game does not read (the Screen Resolution choice itself stays in th
   use: 4X with GPU, OFF with CPU. On the GPU any setting costs little (if the device lacks a sample count, the nearest
   supported one is used). On the CPU, higher settings need more cores; 8X is meant for CPUs with 8 or more cores.
 - *Screen Resolution > Custom*: a fourth choice next to the game's 640 x 480, 800 x 600 and 1024 x 768, with a box
-  for the size: click at the end of the text, delete it with Backspace and type e.g. `1920x1440` (or just the height,
-  `1440`). The game then runs at 1024 x 768 and, with the GPU renderer, draws the 3D scenes at your size; menus and
-  the HUD stay at the game's resolution, upscaled. Only 4:3 for now: the width is always taken from the height (typing
-  `1920x1080` gives 1440x1080). The size applies when you press Enter or stop typing for a second; it starts as your
-  screen's height (1920x1440 on a 1440-line screen). Screenshots taken with `VIPER_SHOT` are saved at that size. With the CPU renderer Custom is
+  for the size: click at the end of the text, delete it with Backspace and type e.g. `2560x1440` (or just the height,
+  `1440`, for 4:3). The game then runs at 1024 x 768 and, with the GPU renderer, draws the 3D scenes at your size;
+  menus and the HUD stay at the game's resolution, upscaled. Widescreen sizes (16:9, 21:9, up to 32:9) show more of the
+  track at the sides ("hor+"), with the HUD and the mirror kept 4:3 in the centre; menus get black bars at the sides.
+  Sizes narrower than 4:3 become 4:3. The size applies when you press Enter or stop typing for a second; it starts as your
+  screen's size. Screenshots taken with `VIPER_SHOT` are saved at that size. With the CPU renderer Custom is
   plain 1024 x 768.
 - *Window size*: the window follows Screen Resolution: 640 x 480 gives a 640x480 window, Custom a window of the custom
   size, at start and as soon as you change the setting (shrunk to fit the screen if needed). The window cannot be
@@ -155,7 +156,7 @@ the original game does not read (the Screen Resolution choice itself stays in th
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
 | `VIPER_RENDERER=cpu` / `gpu` | renderer for this run, overriding the saved setting (not saved) |
 | `VIPER_MSAA=1` / `2` / `4` / `8` | anti-aliasing for this run, overriding the saved setting (not saved) |
-| `VIPER_RESOLUTION=1920x1440` | Custom size for this run, overriding the saved one (not saved); applies when Custom is selected |
+| `VIPER_RESOLUTION=2560x1440` | Custom size for this run, overriding the saved one (not saved); applies when Custom is selected |
 | `VIPER_THREADS=n` | CPU renderer worker threads (default: cores - 1) |
 | `VIPER_PROF=1` | print the frame rate every 100 frames |
 | `VIPER_FFLOG=1` | print force-feedback forces and rumble levels |
