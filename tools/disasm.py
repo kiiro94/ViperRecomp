@@ -24,6 +24,7 @@ class Image:
     def __init__(self, path):
         self.pe = pe = pefile.PE(path)
         self.base = pe.OPTIONAL_HEADER.ImageBase
+        self.stamp = pe.FILE_HEADER.TimeDateStamp
         self.entry = self.base + pe.OPTIONAL_HEADER.AddressOfEntryPoint
         self.secs = []  # (va, vsize, data, name, flags)
         for s in pe.sections:
@@ -31,6 +32,7 @@ class Image:
             vs = max(s.Misc_VirtualSize, 1)
             data = s.get_data()[:vs].ljust(vs, b'\0')
             self.secs.append((va, vs, data, s.Name.rstrip(b'\0').decode(), s.Characteristics))
+        self.unpatch()
         text = [s for s in self.secs if s[4] & 0x20000000]
         self.text = (text[0][0], text[0][0] + text[0][1]) if text else (0, 0)
         for s in self.secs:
@@ -41,6 +43,19 @@ class Image:
             for i in e.imports:
                 nm = i.name.decode() if i.name else f'ord{i.ordinal}'
                 self.iat[i.address] = (e.dll.decode(), nm)
+
+    # Third-party edits undone so the translation is the original game, per race.bin (PE timestamp):
+    #  the community-patched 1.1 distributed by CGN (0x40e074ad, "v1.2.5 2016"): the car loader's `je` that skips the spoiler model (%ss.mod)
+    #  unless the car's upgrades call for it is NOPed at 0x4673d7, so every car shows the spoiler (1.0 has the jump).
+    UNPATCH = {0x40e074ad: {0x4673d7: (b'\x90\x90', b'\x74\x27')}}
+
+    def unpatch(self):
+        for va, (bad, good) in self.UNPATCH.get(self.stamp, {}).items():
+            for k, (sva, vs, data, nm, fl) in enumerate(self.secs):
+                if sva <= va < sva + vs and data[va - sva:va - sva + len(bad)] == bad:
+                    o = va - sva
+                    self.secs[k] = (sva, vs, data[:o] + good + data[o + len(good):], nm, fl)
+                    print(f'[image] restored original bytes at 0x{va:x}', file=sys.stderr)
 
     def sec(self, va):
         for s in self.secs:

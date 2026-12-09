@@ -4,7 +4,10 @@ Viper Racing - recompiled (Windows 64-bit)
 This is a native 64-bit rebuild of Viper Racing (1998). It does not need DirectX, compatibility modes or wrappers:
 graphics, sound and input go through SDL3 (SDL3.dll, included).
 
-The original game files are NOT included. You need your own copy of Viper Racing.
+The original game files are NOT included. You need your own copy of Viper Racing, version 1.0 (the original
+1998 release), 1.1 (Sierra's official patch, viper11.exe) or the community-patched 1.1 (distributed by Classic Gaming
+Network; Options shows "v1.2.5 2016"). The program recognises which one you have; other versions are refused
+with a message.
 
 
 Setup
@@ -59,6 +62,8 @@ Playing
   desktop's resolution). In fullscreen the game always renders at your monitor's resolution; Screen Resolution and
   the Custom size only apply in a window.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
+  Throttle and brake can be bound to the two triggers (click the field, press the trigger); they work independently,
+  so you can brake and accelerate at the same time.
   Tick "Force Feedback" there for rumble.
 - Settings, saves and replays are stored in "Viper Racing\Config", as in the original game.
 

@@ -1,14 +1,15 @@
 /* Recompilation-only settings, shown in the game's own Options > Graphics page and saved to Config/recomp.cfg.
  *
- * The page is built by 0x47d900 (thiscall, ecx = page): it fills an array of 56-byte control records with the record
- * constructor 0x408f30 (thiscall on the record, 14 stdcall arguments), ends it with the terminator record at 0x563828 and
- * hands it to 0x4790c0 (thiscall page, array). We hook the builder and, after it returns, add our own controls the same
+ * The page is built by 0x47cd90 (thiscall, ecx = page): it fills an array of 56-byte control records with the record
+ * constructor 0x408f50 (thiscall on the record, 14 stdcall arguments), ends it with the terminator record at 0x55fe60 and
+ * hands it to 0x4783b0 (thiscall page, array). We hook the builder and, after it returns, add our own controls the same
  * way. Record constructor arguments:
  *   0 type (5 text, 8 cycler, 0xb checkbox, 0xc radio), 2 x, 3 y, 6 text (char*) or cycler list, 8 &variable,
  *   9 style (cycler 0x15, checkbox 7, text 0xb/0xc colour); the rest 0.
- * A cycler list is a packed multi-string ("OFF\0LOW\0HI\0\0", built by 0x475db0); its variable is the u32 index of
+ * A cycler list is a packed multi-string ("OFF\0LOW\0HI\0\0", built by 0x474f50); its variable is the u32 index of
  * the selected entry. */
 #include "shim.h"
+#include "ver.h"
 #include <SDL3/SDL.h>
 
 extern int msaa_want, renderer_want;
@@ -103,7 +104,7 @@ static void cfg_save(void) {
 static void gfx_pre(void) { page = ecx; building = 1; }
 static void make_record_full(u32 rec, u32 type, u32 x, u32 y, u32 w, u32 h, u32 text, u32 a7, u32 var, u32 style) {
     u32 s_ecx = ecx; ecx = rec;
-    guest_call(0x408f30, 14, type, 0, x, y, w, h, text, a7, var, style, 0, 0, 0, 0);
+    guest_call(V->rec_ctor, 14, type, 0, x, y, w, h, text, a7, var, style, 0, 0, 0, 0);
     ecx = s_ecx;
 }
 static void make_record(u32 rec, u32 type, u32 x, u32 y, u32 text, u32 var, u32 style) {
@@ -111,60 +112,60 @@ static void make_record(u32 rec, u32 type, u32 x, u32 y, u32 text, u32 var, u32 
 }
 static void add_records(u32 recs) {
     u32 s_ecx = ecx; ecx = page;
-    guest_call(0x4790c0, 1, recs);
+    guest_call(V->page_set, 1, recs);
     ecx = s_ecx;
 }
 static void gfx_post(void) {
     building = 0;
     if (!page) return;
-    if (R32(page) != 0x4cb788) return;           /* not the normal graphics page (e.g. the no-3D-hardware warning) */
+    if (R32(page) != V->page_vt) return;           /* not the normal graphics page (e.g. the no-3D-hardware warning) */
     W32(g_var, msaa_shown);                      /* the anti-aliasing in effect (see msaa_effective) */
     /* text colour exactly as the game picks it for its own labels */
-    u32 style = R32(0x564494) == R32(0x564714) ? 0xb : 0xc;
+    u32 style = R32(V->style_a) == R32(V->style_b) ? 0xb : 0xc;
     /* cycler + label, one row below Reflections (cycler 0x1b8,0x12c / label 0x1ed,0x12e) */
     make_record(g_recs, 8, 0x1b8, 0x140, g_list, g_var, 0x15);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     make_record(g_recs, 5, 0x1ed, 0x142, g_label, 0, style);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     renderer_shown = renderer_index && !gpu_unavailable();
     W32(g_rvar, renderer_shown);                 /* Renderer: CPU / GPU, one row lower */
     make_record(g_recs, 8, 0x1b8, 0x154, g_rlist, g_rvar, 0x15);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     make_record(g_recs, 5, 0x1ed, 0x156, g_rlabel, 0, style);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     W32(g_fvar, fullscreen);                     /* Fullscreen: OFF / ON, one row lower */
     make_record(g_recs, 8, 0x1b8, 0x168, g_flist, g_fvar, 0x15);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     make_record(g_recs, 5, 0x1ed, 0x16a, g_flabel, 0, style);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     W32(g_pvar, fps_mode);                       /* Frame rate: 62 / SYNC / MAX, middle column under Mipmap */
     make_record(g_recs, 8, 0xfa, 0x154, g_plist, g_pvar, 0x15);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     make_record(g_recs, 5, 0x12f, 0x156, g_plabel, 0, style);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     W32(g_cvar, fpsc);                           /* FPS counter: OFF / ON, one row lower */
     make_record(g_recs, 8, 0xfa, 0x168, g_flist, g_cvar, 0x15);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     make_record(g_recs, 5, 0x12f, 0x16a, g_clabel, 0, style);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     /* Screen Resolution: "Custom" radio under 1024 x 768 (radio 0x0c: text, value, &video_mode, style 8, as the game's)
      * and the size box after it (edit 0x09 as the main menu's name box: w, h, 1, -(max+1), buffer, style 9) */
     make_record_full(g_recs, 0xc, 0xc8, 0xaa, 0, 0, g_ctext, VM_CUSTOM, page + 0x18, 8);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     snprintf((char *)G + g_ebuf, EBUF_MAX + 1, "%dx%d", custom_w, custom_h);
     make_record_full(g_recs, 9, 0x12a, 0xa8, 0x78, 0x10, 1, (u32)-(EBUF_MAX + 1), g_ebuf, 9);
-    memcpy(G + g_recs + 56, G + 0x563828, 56);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     live_page = page;
     page = 0;
@@ -220,10 +221,10 @@ void gfx_window_size(int *w, int *h) {
 }
 /* hooks (calls routed through dispatch by tools/lift.py HOOKED_CALLS) */
 static u32 avail_arg;
-#define RACE_START_RET 0x46058fu                 /* return address of the race start's 0x44f4c0(video_mode) check */
+#define RACE_START_RET V->race_start_ret                 /* return address of the race start's 0x44e3e0(video_mode) check */
 static void avail_pre(void) {
     /* fullscreen ignores Screen Resolution: the race starts in Custom (1024x768, 3D at the monitor's size) */
-    if (fullscreen && R32(esp) == RACE_START_RET) { W32(0x540340, VM_CUSTOM); W32(esp + 4, VM_CUSTOM); }
+    if (fullscreen && R32(esp) == RACE_START_RET) { W32(V->video_mode, VM_CUSTOM); W32(esp + 4, VM_CUSTOM); }
     avail_arg = R32(esp + 4);
 }
 static void avail_post(void) {                   /* Custom is an available mode, except to the page builder */
@@ -255,7 +256,7 @@ static void save_pre(void) { take_page(ecx, 1); live_page = 0; }   /* the option
 /* while Options is open: a radio click applies at once; the size box once typing paused for a second, or on Enter
  * (typing "1600x1200" passes through "1600", itself a valid height) */
 static void poll_page(void) {
-    if (!live_page || R32(live_page) != 0x4cb788) return;
+    if (!live_page || R32(live_page) != V->page_vt) return;
     static char last[EBUF_MAX + 1]; static u64 changed_at; static unsigned enters;
     extern unsigned sdl_enter_count;
     char t[EBUF_MAX + 1]; memcpy(t, G + g_ebuf, EBUF_MAX); t[EBUF_MAX] = 0;
@@ -349,8 +350,9 @@ void gfxopts_init(void) {
     g_clabel = gh_alloc(16, 1); strcpy((char *)G + g_clabel, "FPS counter");
     g_recs = gh_alloc(2 * 56, 1);
     { extern void camera_init(void); camera_init(); }
-    rt_hook(0x47d900, gfx_pre, gfx_post);
-    rt_hook(0x44f4c0, avail_pre, avail_post);
-    rt_hook(0x448c10, setmode_pre, NULL);
-    rt_hook(0x47e550, save_pre, NULL);
+    { extern void input_init(void); input_init(); }
+    rt_hook(V->gfx_build, gfx_pre, gfx_post);
+    rt_hook(V->mode_avail, avail_pre, avail_post);
+    rt_hook(V->set_mode, setmode_pre, NULL);
+    rt_hook(V->gfx_save, save_pre, NULL);
 }

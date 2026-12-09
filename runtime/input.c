@@ -2,6 +2,7 @@
  * The joystick honours the game's SetDataFormat (object GUIDs/types -> offsets) and per-axis DIPROP_RANGE/DEADZONE. */
 #define _GNU_SOURCE
 #include "com.h"
+#include "ver.h"
 #include <SDL3/SDL.h>
 
 extern u8 di_keys[256]; extern void sdl_pump(void);
@@ -45,7 +46,9 @@ static void open_pad(void) {
     if (pad && SDL_GamepadConnected(pad)) return;
     if (pad) { SDL_CloseGamepad(pad); pad = NULL; }
     int n = 0; SDL_JoystickID *ids = SDL_GetGamepads(&n);
-    if (n > 0) { pad = SDL_OpenGamepad(ids[0]); if (pad) fprintf(stderr, "[input] gamepad: %s\n", SDL_GetGamepadName(pad)); }
+    int pick = 0;                                 /* tests: the virtual pad, even with a real one connected */
+    if (vjoy) for (int i = 0; i < n; i++) if (ids[i] == SDL_GetJoystickID(vjoy)) pick = i;
+    if (n > 0) { pad = SDL_OpenGamepad(ids[pick]); if (pad) fprintf(stderr, "[input] gamepad: %s\n", SDL_GetGamepadName(pad)); }
     SDL_free(ids);
 }
 
@@ -205,8 +208,10 @@ static u32 pad_pov(void) {
     return (u32)ang[y + 1][x + 1];
 }
 
+static struct joydev *joy_dev;                    /* the game's joystick device (for trigger_pre) */
 COM(IDirectInputDevice, GetDeviceState) {       /* (size, data*) */
     struct joydev *d = DEV; u32 n = A(1), p = A(2);
+    if (d->type == DEV_JOY) joy_dev = d;
     sdl_pump();
     memset(G + p, 0, n);
     if (d->type == DEV_KBD) { memcpy(G + p, di_keys, n < 256 ? n : 256); return 0; }
@@ -221,6 +226,28 @@ COM(IDirectInputDevice, GetDeviceState) {       /* (size, data*) */
     if (getenv("VIPER_JOYLOG")) { static int c; if (c++ % 60 == 0) fprintf(stderr, "[joy] nobj=%d X=%d Y=%d Z=%d b0=%x pov=%x\n", d->nobj, (s32)R32(p), (s32)R32(p + 4), (s32)R32(p + 8), R8(p + 48), R32(p + 32)); }
     return 0;
 }
+
+/* Separate triggers. Like Windows' DirectInput driver for Xbox pads, both triggers share the Z axis (left minus
+ * right), so binding throttle and brake to its two halves ("JB Up" / "JB Down") made them cancel each other: pressed
+ * together, the game saw throttle minus brake. The game reads every analog binding through 0x446980(binding): binding
+ * +0 type (2 = joystick axis half), +4 code (6 = Z negative half, 7 = Z positive half), +8 joystick. For those two
+ * codes the hook answers with the one trigger that half stands for (right trigger = Z-, left trigger = Z+), scaled as
+ * the game would (the device's range / deadzone, then (raw - 32768) / 32768), so both can be pressed at once.
+ * Menu binding still sees the shared Z axis, so existing bindings and the joystick preset keep working. */
+#define BINDING_FN V->binding_fn
+extern int rt_hook_skip;
+static void trigger_pre(void) {
+    u32 b = R32(esp + 4);
+    if (!pad || !joy_dev || R32(b) != 2) return;
+    u32 code = R32(b + 4); if (code != 6 && code != 7) return;
+    float t = SDL_GetGamepadAxis(pad, code == 7 ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.f;
+    if (t < 0) t = 0; if (t > 1) t = 1;
+    float f = (scale_axis(joy_dev, 2, code == 7 ? t : -t) - 32768.f) / 32768.f;
+    if (f > 1) f = 1; if (f < -1) f = -1;
+    float r = code == 7 ? f : -f; if (r < 0) r = 0;
+    rt_hook_skip = 1; fpush(r);
+}
+void input_init(void) { rt_hook(BINDING_FN, trigger_pre, NULL); }
 
 /* ---------------- force feedback -> SDL rumble ----------------
  * The game drives a force-feedback stick/wheel: two constant forces (X and Y axis, magnitude updated ~30x/s through

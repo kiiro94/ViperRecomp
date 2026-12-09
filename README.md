@@ -5,7 +5,26 @@ translated to C ahead of time and compiled natively, as a 64-bit program. The Wi
 DirectDraw, Direct3D, DirectSound, DirectInput) are reimplemented on top of SDL3, with a Vulkan renderer for the 3D
 scenes and a software renderer as fallback.
 
-**The original game files are not included.** You need your own copy of Viper Racing.
+**The original game files are not included.** You need your own copy of Viper Racing. Three versions are supported:
+
+| Version | `Data/race.bin` | Options shows |
+|---|---|---|
+| 1.0 | the original 1998 release, dated 21 October 1998 | v1.0 |
+| 1.1 | Sierra's official patch (`viper11.exe`, February 1999) applied to 1.0; `race.bin` dated 25 January 1999 | v1.1 |
+| 1.1 community | a community-patched 1.1 distributed by Classic Gaming Network | v1.2.5 2016 |
+
+One program runs any of them: at startup it identifies `race.bin` and uses the matching translation. It refuses other
+versions with a message.
+
+Differences you may notice:
+- 1.1 adds Sierra's fixes: replay controls usable at high resolutions, a mirror sized for the resolution, the
+  `-nointro` flag, force-feedback strength, a garage lock-up and multiplayer fixes.
+- 1.1 community adds the rear-view mirror in more camera views (1.0 and 1.1 draw it only in the first three views),
+  16 controller buttons instead of 8, and several joysticks. Its third-party edit that puts the spoiler on every car is
+  undone here, so cars look as in 1.0 and 1.1.
+
+Sierra's patcher is a 16-bit Windows installer. On Linux it runs under a 32-bit Wine (Fedora: `wine-core.i686`); the
+64-bit-only Wine crashes on it.
 
 Both versions are built on Linux: the Windows version is cross-compiled with MinGW-w64.
 
@@ -27,7 +46,8 @@ Both versions are built on Linux: the Windows version is cross-compiled with Min
 
 ### Steps
 
-1. Clone the repository and put your copy of the game next to the code, in a folder named exactly `Viper Racing`:
+1. Clone the repository and put your copy of the game next to the code, in a folder named exactly `Viper Racing`
+   (either version):
 
    ```
    git clone https://github.com/kiiro94/ViperRecomp.git
@@ -35,7 +55,9 @@ Both versions are built on Linux: the Windows version is cross-compiled with Min
    cp -r "/path/to/your/Viper Racing" .        # or: ln -s "/path/to/your/Viper Racing" "Viper Racing"
    ```
 
-   The executable that is recompiled is `Viper Racing/Data/race.bin`.
+   The executable that is recompiled is `Viper Racing/Data/race.bin`. To build in more versions, also put them in
+   folders named `viper_racing_1.1` and `viper_racing_1.1_community_1.2.5` (any version works in any of the three
+   folders; `GAMES=...` on the `make gen` line below picks other folders).
 
 2. Create the Python environment for the tools:
 
@@ -44,19 +66,16 @@ Both versions are built on Linux: the Windows version is cross-compiled with Min
    .venv/bin/pip install capstone pefile
    ```
 
-3. Disassemble the game (about 6 seconds; writes `analysis/race.db`):
-
-   ```
-   .venv/bin/python -I tools/disasm.py "Viper Racing/Data/race.bin" analysis/race.db
-   ```
-
-4. Translate it to C (writes `build/gen_*.c`):
+3. Disassemble the game and translate it to C (about 12 seconds per version; writes `analysis/<version>.db`
+   and `build/<version>/`: `v10`, `v11`, `v11c`):
 
    ```
    make gen
    ```
 
-5. Compile (about 10 seconds on 16 cores; writes `build/viper`):
+   It translates every game folder it finds; the program then supports the versions translated.
+
+4. Compile (about 30 seconds on 16 cores with all three versions; writes `build/viper`):
 
    ```
    make -j$(nproc) OPT=-O1
@@ -76,7 +95,10 @@ current folder. The window's size follows Options > Graphics > Screen Resolution
 [In-game settings](#in-game-settings)); Alt+Enter switches to fullscreen.
 
 - Menus use the mouse. Default driving keys are the arrow keys; Space resets the car.
+- Widescreen races (Custom/fullscreen, GPU): the tachometer sits in the bottom-left corner of the wide image.
 - Gamepads: plug one in before starting, then use Options > Controls > joystick preset. Tick *Force Feedback* for rumble.
+  Throttle and brake can go on the two triggers (bind them in Options > Controls by pressing each trigger) and work
+  independently: pressing both gives throttle and brake together, as with real pedals.
 - Settings, saves and replays are written into `Viper Racing/Config`, as in the original game.
 - Messages are printed to the terminal.
 - The GPU renderer needs a Vulkan driver (Mesa's RADV, ANV or NVK, or NVIDIA's driver); without one the game uses the
@@ -84,7 +106,7 @@ current folder. The window's size follows Options > Graphics > Screen Resolution
 
 ## Windows: build
 
-The Windows version is cross-compiled on Linux. Install the [Linux requirements](#requirements) and do steps 1 to 4 of
+The Windows version is cross-compiled on Linux. Install the [Linux requirements](#requirements) and do steps 1 to 3 of
 the [Linux build](#steps) first, then:
 
 ```
@@ -211,7 +233,9 @@ These run on Linux.
 | Path | Contents |
 |---|---|
 | `tools/disasm.py` | disassembler: functions, jump tables, cross-references, into a SQLite database |
-| `tools/lift.py` | x86 to C translator |
+| `tools/lift.py` | x86 to C translator (`VERSIONS`: what it hooks, per game version) |
+| `tools/gen.sh` | `make gen`: disassemble and translate each game folder into `build/<version>/` |
+| `runtime/ver.c` | the supported versions and, for each, every game address the runtime uses |
 | `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, renderers, audio, input, SDL front end |
 | `runtime/gpu.c`, `runtime/shaders/` | Vulkan renderer (SDL3 GPU API) and its shaders |
 | `runtime/gfxopts.c` | the settings the recompilation adds to Options > Graphics, and `recomp.cfg` |

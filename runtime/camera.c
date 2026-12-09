@@ -1,12 +1,12 @@
 /* The race camera and physics stepping at frame rates above the original 62.5.
  *
- * The race tick 0x420a10 asks 0x422ab0 (ecx = 0x50b648) how many fixed 16 ms physics steps are due by real time,
- * runs that many (input/AI 0x420f60, physics 0x4212a0, then inc [0x50bc3c], the step counter that is also the race
- * clock and the replay position), and then calls the camera controller 0x421370 once (with snapshot+4). The
+ * The race tick 0x4207c0 asks 0x422740 (ecx = 0x508190) how many fixed 16 ms physics steps are due by real time,
+ * runs that many (input/AI 0x420d10, physics 0x421050, then inc [0x508774], the step counter that is also the race
+ * clock and the replay position), and then calls the camera controller 0x421120 once (with snapshot+4). The
  * controller advances its smoothing, the countdown orbit and the F5/F6 transitions by a fixed amount per call: at
  * the original 62.5 ticks a second that is one call per physics step.
  *
- * Outside normal racing (paused, flag 0x50bc28, game mode [0x4d7028] != 1) 0x422ab0 does not look at the clock: it
+ * Outside normal racing (paused, flag 0x508760, game mode [0x4d4dd8] != 1) 0x422740 does not look at the clock: it
  * returns one step per call, so at SYNC/MAX those would run once per tick too. There the whole call is let through
  * only once per 16 ms of real time (it returns 0 steps otherwise), as often as at the original 62.5 ticks.
  *
@@ -16,7 +16,7 @@
  * Variable steps (the default at SYNC/MAX, normal racing only; VIPER_VARSTEP=0 turns them off): one physics step per frame, as long
  * as the frame's real time (split into steps of at most 16 ms). The physics' step constants (0.016, 62.5, 0.008,
  * 31.25, in the physics functions only) are set to that length for the steps and put back afterwards. The step
- * counter still advances on the 16 ms grid (0x422ab0's own count), so the race clock, lap times and replay
+ * counter still advances on the 16 ms grid (0x422740's own count), so the race clock, lap times and replay
  * recording keep their timing. The camera controller runs on its own regular 16 ms clock (not the grid: the grid
  * steps are seen at irregular tick times, and blending on them jitters), and between its steps the camera is
  * interpolated relative to the followed car (or in world space for trackside views). */
@@ -27,12 +27,13 @@
 #include <string.h>
 #include <SDL3/SDL.h>
 
-#define CAM_FN    0x421370u
-#define STEPS_FN  0x422ab0u                         /* physics steps due this tick (returned in eax) */
-#define PHYS_FN   0x4212a0u                         /* one physics step */
-#define COUNTER   0x50bc3cu                         /* steps since the race start: race clock, replay position */
-#define CAR_LIST  0x50b220u
-#define CAR_INDEX 0x50bc34u
+#include "ver.h"
+#define CAM_FN    V->cam_fn
+#define STEPS_FN  V->steps_fn                       /* physics steps due this tick (returned in eax) */
+#define PHYS_FN   V->phys_fn                        /* one physics step */
+#define COUNTER   V->counter                        /* steps since the race start: race clock, replay position */
+#define CAR_LIST  V->car_list
+#define CAR_INDEX V->car_index
 #define CAM_SIZE  48
 #define TICK_NS   16000000ull                       /* the original tick: 16 ms */
 #define MIN_NS    500000ull                         /* variable steps: at most 2000 a second */
@@ -46,7 +47,7 @@ static u8 last_cam[CAM_SIZE];
 static u32 arg, ret_eax;
 static u64 vt, last_call;                           /* virtual 16 ms ticks (outside normal racing); last camera call */
 
-static int realtime(void) { return !R8(0x50bf08) && !R8(0x50bc28) && R32(0x4d7028) == 1; }
+static int realtime(void) { return !R8(V->replay_flag) && !R8(V->paused) && R32(V->game_mode) == 1; }
 
 /* ---- variable steps ---- */
 static int varstep_env = -1;
@@ -57,17 +58,10 @@ static u64 vs_last;                                 /* real time of the last var
 static u64 cam_acc, cam_last;                       /* variable steps: the camera's own regular 16 ms clock */
 static int cam_ran;
 
-/* the physics' step constants (float, .rdata): value = 0.016 * k */
-static const struct { u32 a; float k; } dtc[] = {
-    {0x4c8f88, 1}, {0x4c9108, 1}, {0x4c9580, 1}, {0x4c9944, 1}, {0x4c99cc, 1}, {0x4c9d14, 1},   /* 0.016 */
-    {0x4c9830, -1}, {0x4c9940, -1}, {0x4c99d0, -1}, {0x4c9cb4, -1}, {0x4c9cc8, -1},             /* 62.5 = 1 / dt */
-    {0x4c9c5c, 0.5f},                                                                           /* 0.008 */
-    {0x4c8d64, -0.5f},                                                                          /* 31.25 = 1 / (2 dt) */
-    {0x4c99dc, 8},              /* 0.128: clutch travel per step while shifting (gearbox 0x43ffc0) */
-    {0x4c91c4, 32}, {0x4c91c8, 16},                                                             /* 0.512 / 0.256 ramps (0x4330c0) */
-};
-#define NDTC (sizeof dtc / sizeof dtc[0])
-static float dtc_orig[NDTC];
+/* the physics' step constants (float, .rdata; per version: ver.c): value = 0.016 * k */
+#define dtc (V->dtc)
+#define NDTC (V->ndtc)
+static float dtc_orig[32];
 static int dtc_saved, dtc_patched;
 
 static void set_dt(float dt) {
@@ -91,7 +85,7 @@ static void steps_pre(void) {
     u64 t = SDL_GetTicksNS();
     if (t - vt > 6 * TICK_NS) vt = t - TICK_NS;     /* first call, or after a while: resync */
     if (t - vt >= TICK_NS) { vt += TICK_NS; return; }   /* a virtual tick: let it run */
-    rt_hook_skip = 1; eax = 0; W8(0x4d6ad0, 0);         /* no step this tick */
+    rt_hook_skip = 1; eax = 0; W8(V->step_flag, 0);         /* no step this tick */
 }
 static void steps_post(void) {
     steps = (int)eax;
@@ -190,15 +184,15 @@ static void cam_post(void) {
 }
 
 /* ---- input at SYNC/MAX ----
- * The frame loop 0x4022e0 calls 0x425c70 every frame, which runs the input mapping 0x43b720(dt) with dt = the race
+ * The frame loop 0x4020e0 calls 0x425920 every frame, which runs the input mapping 0x43b290(dt) with dt = the race
  * clock's advance (16 ms steps, counter-based) clamped to 0.01..0.25 s: at high frame rates most frames get the 0.01
- * floor, so keyboard steering ramps and the 1/18 s device-poll timer ran too fast. And 0x43b720 polls the game
- * controllers (0x4452c0, flag = 1) only when its 1/18 s timer expires (about 16 times a second at 62 fps), so the
+ * floor, so keyboard steering ramps and the 1/18 s device-poll timer ran too fast. And 0x43b290 polls the game
+ * controllers (0x444e10, flag = 1) only when its 1/18 s timer expires (about 16 times a second at 62 fps), so the
  * analog steering input, and the front wheels that follow it, moved in visible steps. At SYNC/MAX: dt is the real
  * time since the previous call, and the controllers are read on every call. */
-#define INPUT_FN     0x43b720u
-#define POLL_FN      0x4452c0u
-#define POLL_RET     0x43b75du                      /* the call in 0x43b720 */
+#define INPUT_FN     V->input_fn
+#define POLL_FN      V->poll_fn
+#define POLL_RET     V->poll_ret                    /* the return address of its call in the input mapping */
 static u64 in_last;
 static void input_pre(void) {
     if (!gfx_fps_mode()) { in_last = 0; return; }
@@ -210,11 +204,11 @@ static void input_pre(void) {
 static void poll_pre(void) { if (gfx_fps_mode() && R32(esp) == POLL_RET) W8(esp + 4, 1); }
 
 /* ---- sound at SYNC/MAX ----
- * The sound engine's update 0x46ec50 (a function pointer in the tick list, [0x4e00ac]) runs once per race tick: it
+ * The sound engine's update 0x46dd70 (a function pointer in the tick list, [0x4dd8e0]) runs once per race tick: it
  * advances the voices (envelopes, the engine start, the engine loop) by a fixed amount per call and then mixes ahead
- * of the play cursor (0x471750 keeps about 80 ms queued). At SYNC/MAX it ran hundreds of times a second: effects
+ * of the play cursor (0x4708b0 keeps about 80 ms queued). At SYNC/MAX it ran hundreds of times a second: effects
  * played fast and the engine loop popped. There it runs once per 16 ms of real time, as at the original rate. */
-#define SOUND_FN 0x46ec50u
+#define SOUND_FN V->sound_fn
 static u64 snd_acc, snd_last;
 static void sound_pre(void) {
     if (!gfx_fps_mode()) { snd_last = 0; return; }

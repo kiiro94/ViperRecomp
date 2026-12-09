@@ -1,6 +1,7 @@
 /* Boot the recompiled game: viper [game dir] [-t]
  * Without a game dir: "Viper Racing" next to the executable, else "Viper Racing" in the current directory. */
 #define _GNU_SOURCE
+#include "ver.h"
 #include "shim.h"
 #include <unistd.h>
 #include <SDL3/SDL.h>
@@ -31,6 +32,16 @@ int main(int argc, char **argv) {
     }
     snprintf(buf, sizeof buf, "%s/Data/race.bin", game_root);
     rt_init(buf);
+    /* pick the translation (and the runtime's addresses) for this race.bin, by its PE timestamp (ver.c) */
+    u32 stamp = R32(0x400000 + R32(0x400000 + 0x3c) + 8);
+    if (!V) {
+        fprintf(stderr, "[boot] %s: unsupported version of Viper Racing (PE timestamp 0x%08x); supported: %s\n", buf, stamp, ver_names());
+        char msg[512];
+        snprintf(msg, sizeof msg, "This version of Viper Racing is not supported (race.bin PE timestamp 0x%08x).\n\nSupported versions: %s.", stamp, ver_names());
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Viper Racing", msg, NULL);
+        return 1;
+    }
+    fprintf(stderr, "[boot] Viper Racing %s\n", V->name);
     snprintf(buf, sizeof buf, "%s/Data", game_root);
     win_set_cwd(buf);
     snprintf(buf, sizeof buf, "%s/viper.reg", game_root);

@@ -38,6 +38,7 @@ extern u32 RA;                        /* return address popped by the last `ret`
 
 /* ---- control ---- */
 typedef void (*gfn)(void);
+struct gen_ent { u32 a; gfn f; };                /* a translated function (gen_tab.c, per game version) */
 extern void dispatch(u32 target);      /* call a guest address (generated func or import stub) */
 extern void fatal_unimpl(u32 addr, const char *what) __attribute__((noreturn));
 #define UNIMPL(a, s) fatal_unimpl(a, s)

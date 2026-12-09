@@ -13,8 +13,7 @@ int ftop;
 u16 fcw = 0x37f, fsw;
 u8 fvalid;
 
-extern const struct { u32 a; gfn f; } gen_tab[];
-extern const unsigned gen_tab_n;
+#include "ver.h"
 
 #include <setjmp.h>
 void rt_dump_trace(int n);
@@ -38,7 +37,7 @@ __attribute__((weak)) void import_dispatch(unsigned idx) { fprintf(stderr, "impo
 #define MAXHOOK 16
 static struct { u32 a; void (*pre)(void); void (*post)(void); } hooks[MAXHOOK]; static int nhooks;
 int rt_hook_skip;                     /* set by a pre hook: skip the original (a plain `ret`, the caller pops the args) */
-void rt_hook(u32 a, void (*pre)(void), void (*post)(void)) { if (nhooks < MAXHOOK) { hooks[nhooks].a = a; hooks[nhooks].pre = pre; hooks[nhooks++].post = post; } }
+void rt_hook(u32 a, void (*pre)(void), void (*post)(void)) { if (nhooks >= MAXHOOK) fprintf(stderr, "[rt] too many hooks (0x%x)\n", a); if (nhooks < MAXHOOK) { hooks[nhooks].a = a; hooks[nhooks].pre = pre; hooks[nhooks++].post = post; } }
 void dispatch(u32 t) {
     for (int i = 0; i < nhooks; i++) if (hooks[i].a == t) {
         u32 h = hooks[i].a; void (*post)(void) = hooks[i].post;
@@ -48,12 +47,12 @@ void dispatch(u32 t) {
         if (post) post();
         return;
     }
-    unsigned lo = 0, hi = gen_tab_n;
+    const struct gen_ent *tab = V->tab; unsigned n = *V->tab_n, lo = 0, hi = n;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;
-        if (gen_tab[mid].a < t) lo = mid + 1; else hi = mid;
+        if (tab[mid].a < t) lo = mid + 1; else hi = mid;
     }
-    if (lo < gen_tab_n && gen_tab[lo].a == t) { gen_tab[lo].f(); return; }
+    if (lo < n && tab[lo].a == t) { tab[lo].f(); return; }
     if (t >= 0xF0000000u && t < 0xF0004000u) { import_dispatch((t - 0xF0000000u) / 4); return; }
     if (rt_jb_set) { rt_err = "dispatch to unknown address"; rt_err_addr = t; rt_jb_code = 71; __builtin_longjmp(rt_jb, 1); }
     fprintf(stderr, "dispatch to unknown guest address 0x%x\n", t);
@@ -120,6 +119,7 @@ void rt_init(const char *pe) {
     G = plat_reserve_guest();
     if (load_pe(pe)) { fprintf(stderr, "cannot load %s\n", pe); exit(1); }
     esp = 0x30000000u; fcw = 0x37f; fsw = 0; ftop = 0;
+    V = ver_find(R32(0x400000 + R32(0x400000 + 0x3c) + 8));   /* NULL: unsupported version (main.c reports it) */
 }
 
 #ifdef RT_MAIN

@@ -469,3 +469,79 @@
   weak/missing, and 33 discontinuities in 3 s of engine loop (max step 2199-3058 vs 607 at 62). Now it runs once
   per 16 ms of real time (own accumulator; skipped calls are a plain ret): race-start envelope and beep timing
   match 62, 0 discontinuities (max step 625-687). Measured with VIPER_WAV + SDL_AUDIO_DRIVER=dummy.
+
+## Independent triggers (2026-12-09)
+- The pad's triggers share the DirectInput Z axis (LT - RT), so throttle and brake bound to its two halves ("JB Up" /
+  "JB Down", binding type 2 codes 6 / 7) cancelled each other: both pressed gave throttle - brake.
+- The game evaluates every analog binding in 0x447390(binding) (+0 type: 1 key, 2 axis half, 3 button, ...; +4 code;
+  +8 joystick; axis codes: even = negative half, odd = positive half; codes 6/7 read block +8 = lZ, the block filled
+  by 0x416ea0 from DIJOYSTATE as (v - 32768) / 32768). 0x447e10 ("pressed") calls it too.
+- input.c hooks it (HOOKED_CALLS 0x447390): for type 2 codes 6/7 it returns the single trigger (code 6 = RT, code 7 =
+  LT), scaled through the device's range/deadzone like the Z value would be. Menu binding still sees the shared Z, so
+  existing bindings and the preset keep working. Physics takes them separately (throttle car+0xde0 -> engine,
+  brake car+0xde4 -> wheels).
+- Test: VIPER_VIRTUALPAD now picks the virtual pad even when a real controller is connected (before, the real one won
+  and scripted pad actions did nothing). Virtual triggers rest at -1: pad:5=1 presses RT, pad:5=-1 releases it.
+  Measured: RT alone -> throttle 1 brake 0; RT + LT -> 1 / 1; LT alone -> 0 / 1.
+
+## Tachometer in the wide image's corner (2026-12-09)
+- Widescreen race view (GPU, hi-res, band found, ox > 0, game frame 1024x768): comp.frag moves the tachometer the
+  game draws at frame x 14..146, y 622..753 to the wide image's bottom-left corner (same 14 px margin, now in the side
+  column). Its pixels are taken where the game drew over the 3D (front != prev); the old spot shows the hi-res 3D.
+- Risk: any other 2D drawn inside that old rectangle during a race (fades, overlays) is hidden there.
+
+## Spoiler on every car: a third-party patch in race.bin (2026-12-09)
+- This copy of race.bin (dated 2016, from a CGN release) has two NOPs at 0x4673d7 in the car loader 0x466e70, in place
+  of `je 0x467400` (74 27). The jump skips loading the spoiler model (%ss.mod, e.g. vipers.mod) unless the flag from
+  0x464970 is set: car tag 'RACA' with upgrade level >= 4, or 'RACP' with level >= 3 and a setup value < -0.6. With
+  the NOPs every car, including a new career car and Quick Race, has the spoiler.
+- tools/disasm.py Image.unpatch() restores the original bytes (only if the NOPs are there), so both the disassembler
+  and the lifter translate the original code. A scan for other `cmp/test` + `nop` sites found no other patch.
+- Rebuild after pulling: tools/disasm.py, make gen, make.
+
+## Based on version 1.0 (2026-12-09)
+- The project now targets Viper Racing 1.0 (race.bin PE timestamp 0x362dfdc2, 21 Oct 1998). The copy used before was
+  1.1 (Sierra's patch of Jan 1999), re-linked in 2004 by the CGN release, with two third-party code edits: the spoiler
+  `je` at 0x4673d7 NOPed (spoiler on every car; 1.0 has `74 27` there) and the `add [esp+4], 0x96000` after
+  GetAvailableVidMem at 0x44fd06 NOPed (likely a fix for big video memories; our shim reports 32 MB). The disassembler's
+  un-patch was removed; main.c refuses any race.bin but 1.0.
+- Port of the runtime's addresses: functions matched between the two disassemblies (8504 of 9344 identical modulo
+  addresses, the rest by sequence similarity), then aligned instruction by instruction; data/constant addresses by
+  operand votes. Every address checked (values of the dt constants, call sites before return addresses, field use).
+  Differences found: two 0.016 constants of 1.1 are one in 1.0 (0x4c7da0); the second ramp constant in 0x432c80 is
+  0.128 in 1.0 (0.256 in 1.1); 1.0's binding reader 0x446980 is simpler (no joystick index, 4 axes X/Y/Z/Rz at
+  0x509888.. filled by 0x416d30, buttons 1-8 only), codes 6/7 are still the Z halves (the triggers).
+- 1.0 lacks 1.1's fixes: replay controls at high resolutions, mirror size per video mode, garage lock-up, force
+  feedback strength, multiplayer fixes, "-nointro". Both show a Hacks tab in Options (Horn Ball, Pave The World,
+  Wheelie, vehicle: exotic/plane/sedan/sports/viper). The 1.1 copy labels itself "v1.2.5 2016" (race.bin string).
+- tests/t_fpu.c still names a 1.1 address (0x41e660).
+- The user's 1.1 Config (career, ghosts, scores, setups) is backed up in ../ViperRecomp-backup-1.1-Config; only
+  options.cfg and recomp.cfg were copied into the 1.0 folder.
+
+## Both versions in one program (2026-12-09)
+- `make gen` (tools/gen.sh) disassembles and translates every game folder in GAMES (default "Viper Racing",
+  "viper_racing_1.1") into build/<version>/ (analysis/<version>.db); functions are named v10_f_<addr> / v11_f_<addr>,
+  tables v10_gen_tab / v11_gen_tab. The Makefile builds in the translations present (-DHAVE_v10 / -DHAVE_v11 for
+  ver.c), so owning one version is enough to build. Program size ~66 MB with both.
+- runtime/ver.c: per version, every guest address the runtime uses (struct gamever); main.c picks it by the PE
+  timestamp (1.0 0x362dfdc2, 1.1 CGN 0x40e074ad) and refuses others. lift.py VERSIONS: hooked calls and the
+  push-from-memory operand per version. disasm.py UNPATCH: the CGN 1.1 spoiler NOP is undone again (0x4673d7).
+- tests/difftest.py: build libgen.so from rt.c ver.c (-DHAVE_vNN) and build/vNN/gen_*.c; rt_init picks the version.
+- Both tested headless: menus, Quick Race (no spoiler in either), race at MAX (~150-200 fps), per-frame physics.
+- Mirror: 1.0 draws it only in camera views 0-2 (0x45dab0: view in {0,1,2}); the community 1.1 in views 0-7 (0x45ea20). The
+  user's saved view 4 therefore shows no mirror in 1.0. Game behaviour, not a port bug.
+
+## Official 1.1 as a third version (2026-12-09)
+- viper_racing_1.1 = 1.0 + Sierra's viper11.exe (Wise 16-bit installer, Feb 1999). It replaced race.bin (binary diff in
+  Wise's format: header 01, crc32 fields, new size 0x13d800, source crc32 0x358d5bed / size 0x13d000 = 1.0), race.res
+  (identical to the community copy's), Sierra.inf, added readme1.txt. Run under a 32-bit Wine (wine-core.i686,
+  WINEARCH=win32, wine32) in headless gamescope; the 64-bit-only Wine crashes in winevdm. Result: 1300480 bytes,
+  crc32 0x1023274d (as in the diff header), PE timestamp 0x36acae44.
+- Version names: v10 (1.0), v11 (official 1.1), v11c (community 1.1, PE 0x40e074ad, "v1.2.5 2016"). Official 1.1's
+  addresses mapped from the community build's by matching disassemblies, then checked (call before each return
+  address, constant values, the variables' read/write pattern; 31.25 at 0x4c8a30 found by value).
+- Official 1.1 is close to 1.0 where the community build differs: the binding reader has 1.0's layout (8 buttons, one
+  joystick), the mirror is drawn in camera views 0-2 only (0x45de60). So the mirror in views 0-7 and the 16 buttons /
+  several joysticks are community changes, not Sierra's.
+- lift.py: a function whose entry does not decode is junk (official 1.1 has a data word pointing into an instruction,
+  0x455241).

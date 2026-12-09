@@ -1,6 +1,7 @@
 /* KERNEL32 / WINMM / ADVAPI32 / ole32 / misc shims. */
 #define _GNU_SOURCE
 #include "shim.h"
+#include "ver.h"
 #include <time.h>
 #include <strings.h>
 #include <unistd.h>
@@ -161,10 +162,10 @@ SHIM(QueryPerformanceFrequency, 1) { W32(A(0), 1000000); W32(A(0) + 4, 0); retur
 SHIM(QueryPerformanceCounter, 1) { u64 t = now_us(); W32(A(0), (u32)t); W32(A(0) + 4, (u32)(t >> 32)); return 1; }
 SHIM(timeGetTime, 0) { return (u32)(now_us() / 1000); }
 STUB(timeKillEvent, 1, 0)
-/* The game's 16 ms tick (thread loop 0x414a80 running 0x416520) paces the frames: with Frame rate SYNC or MAX it
+/* The game's 16 ms tick (thread loop 0x414c30 running 0x4166d0) paces the frames: with Frame rate SYNC or MAX it
  * does not sleep; the frames are then paced by the present (vsync) or not at all. */
-#define TICK_LOOP_RET 0x414af4u
-#define TICK_FN 0x416520u
+#define TICK_LOOP_RET V->tick_loop_ret
+#define TICK_FN V->tick_fn
 SHIM(Sleep, 1) {
     extern int gfx_fps_mode(void);
     if (A(0) && gfx_fps_mode() && R32(esp + 8) == TICK_LOOP_RET && R32(esp + 0x24) == TICK_FN) { gyield(); return 0; }

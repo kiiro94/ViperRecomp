@@ -372,8 +372,8 @@ static int hires_setup(void) {
     return 1;
 }
 /* one full-screen pass into target t (w x h): pipeline p, samplers, a uniform ivec4, scissor sc (NULL: all) */
-static void fs_pass(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *t, int w, int h, SDL_GPULoadOp load, SDL_GPUGraphicsPipeline *p,
-                    SDL_GPUTexture **tex, int ntex, const int u[8], const SDL_Rect *sc) {
+static void fs_pass_u(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *t, int w, int h, SDL_GPULoadOp load, SDL_GPUGraphicsPipeline *p,
+                      SDL_GPUTexture **tex, int ntex, const int u[8], const SDL_Rect *sc, const int *u2) {
     SDL_GPUColorTargetInfo ct = {0}; ct.texture = t; ct.load_op = load; ct.store_op = SDL_GPU_STOREOP_STORE;
     SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, &ct, 1, NULL);
     SDL_GPUViewport vp = {0, 0, (float)w, (float)h, 0, 1}; SDL_SetGPUViewport(rp, &vp);
@@ -382,10 +382,12 @@ static void fs_pass(SDL_GPUCommandBuffer *cb, SDL_GPUTexture *t, int w, int h, S
     SDL_BindGPUGraphicsPipeline(rp, p);
     SDL_GPUTextureSamplerBinding tsb[4]; for (int i = 0; i < ntex; i++) { tsb[i].texture = tex[i]; tsb[i].sampler = smp; }
     SDL_BindGPUFragmentSamplers(rp, 0, tsb, ntex);
-    SDL_PushGPUFragmentUniformData(cb, 0, u, 32);
+    int uu[12] = {0}; memcpy(uu, u, 32); if (u2) memcpy(uu + 8, u2, 16);   /* a third ivec4 for comp.frag */
+    SDL_PushGPUFragmentUniformData(cb, 0, uu, 48);
     SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
     SDL_EndGPURenderPass(rp);
 }
+#define fs_pass(cb, t, w, h, load, p, tex, ntex, u, sc) fs_pass_u(cb, t, w, h, load, p, tex, ntex, u, sc, NULL)
 
 /* ---- the batch ---- */
 static struct gvert *verts; static size_t vcapn;
@@ -719,8 +721,15 @@ SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *
       SDL_GPUTextureRegion dst = {0}; dst.texture = band_tex; dst.w = g->w; dst.h = bh; dst.d = 1;
       SDL_UploadToGPUTexture(cp, &src, &dst, true); }
     SDL_EndGPUCopyPass(cp);
-    int u[8] = {g->w, g->h, W, H, band, g->ox, g->cw, 0}; SDL_GPUTexture *tx[4] = {g->src, g->c, g->hi[g->hcur], band_tex};
-    fs_pass(cb, comp_out, W, H, SDL_GPU_LOADOP_DONT_CARE, p_comp, tx, 4, u, NULL);
+    /* widescreen race view: the tachometer (the game draws it in the 4:3 frame's bottom left corner, 1024x768:
+     * x 14..146, y 622..753) moves to the wide image's bottom left corner, as far from the edge as in 4:3 */
+    int gauge[4] = {0}, gdx = 0;
+    if (band > 0 && g->ox > 0 && g->w == 1024 && g->h == 768) {
+        gauge[0] = 14; gauge[1] = 622; gauge[2] = 146; gauge[3] = 754;
+        gdx = gauge[0] - (int)lround((double)g->ox * g->w / g->cw);
+    }
+    int u[8] = {g->w, g->h, W, H, band, g->ox, g->cw, gdx}; SDL_GPUTexture *tx[4] = {g->src, g->c, g->hi[g->hcur], band_tex};
+    fs_pass_u(cb, comp_out, W, H, SDL_GPU_LOADOP_DONT_CARE, p_comp, tx, 4, u, NULL, gauge);
     if (!SDL_SubmitGPUCommandBuffer(cb)) return NULL;
     comp_valid = 1; *w = W; *h = H; *ox = g->ox; *cw = g->cw;
     return comp_out;

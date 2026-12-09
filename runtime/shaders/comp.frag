@@ -10,12 +10,22 @@ layout(set = 2, binding = 0) uniform sampler2D front;
 layout(set = 2, binding = 1) uniform sampler2D prev;
 layout(set = 2, binding = 2) uniform sampler2D hi;
 layout(set = 2, binding = 3) uniform sampler2D bandmask;
-layout(std140, set = 3, binding = 0) uniform U { ivec4 a; ivec4 b; };   /* a: w, h, hi-res w, h; b: band, ox, cw, - */
+layout(std140, set = 3, binding = 0) uniform U { ivec4 a; ivec4 b; ivec4 c; };
+/* a: w, h, hi-res w, h; b: band, ox, cw, gauge's new left edge (frame x, < 0 in the side column); c: the gauge's
+ * rectangle in the frame (x0, y0, x1, y1; empty: not moved) */
 void main() {
     ivec2 h = ivec2(gl_FragCoord.xy);
     float qx = floor((gl_FragCoord.x - float(b.y)) * float(a.x) / float(b.z));
     ivec2 q = ivec2(int(qx), int(floor(gl_FragCoord.y * float(a.y) / float(a.w))));
     bool side = qx < 0.0 || qx >= float(a.x);
+    if (c.z > c.x && q.y >= c.y && q.y < c.w) {        /* the tachometer, moved to the wide image's left corner */
+        if (qx >= float(b.w) && qx < float(b.w + c.z - c.x)) {
+            ivec2 s = ivec2(int(qx) - b.w + c.x, q.y);
+            vec4 f = texelFetch(front, s, 0);
+            if (f != texelFetch(prev, s, 0)) { o_col = f; return; }
+        }
+        if (!side && q.x >= c.x && q.x < c.z) { o_col = texelFetch(hi, h, 0); return; }   /* its old place: the 3D */
+    }
     if (q.y < b.x) {                                   /* the band above the race view */
         if (side || texelFetch(bandmask, q, 0).r > 0.5) { o_col = texelFetch(hi, h, 0); return; }
         o_col = texelFetch(front, q, 0);

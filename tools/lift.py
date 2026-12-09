@@ -23,12 +23,21 @@ CC = {'e': 'ZF', 'z': 'ZF', 'ne': '!ZF', 'nz': '!ZF', 'l': 'SF!=OF', 'nge': 'SF!
       'a': '(!CF&&!ZF)', 'nbe': '(!CF&&!ZF)', 's': 'SF', 'ns': '!SF', 'o': 'OF', 'no': '!OF', 'p': 'PF', 'pe': 'PF',
       'np': '!PF', 'po': '!PF'}
 JCC = {'j' + k for k in CC}
-# Direct calls to these go through dispatch() so the runtime can hook them (rt_hook), see runtime/gfxopts.c:
-# 0x44f4c0 video mode available?, 0x448c10 set video mode, 0x47e550 save the graphics options.
-HOOKED_CALLS = {0x44f4c0, 0x448c10, 0x47e550, 0x421370, 0x422ab0, 0x4212a0, 0x43b720, 0x4452c0}
-# push-immediate operands read from guest memory instead (so the runtime can change them): insn -> address.
-# 0x4408e3 pushes the 16 ms physics step (0.016f) as an argument; 0x4c99cc holds the same constant (runtime/camera.c).
-PUSH_FROM_MEM = {0x4408e3: 0x4c99cc}
+# Per game version (keyed by race.bin's PE timestamp, see runtime/ver.c):
+#  hooked: direct calls to these go through dispatch() so the runtime can hook them (rt_hook): video mode available?,
+#          set video mode, save the graphics options, camera controller, physics steps due, one physics step, input
+#          mapping, controller poll, analog binding reader (runtime/gfxopts.c, camera.c, input.c).
+#  push:   push-immediate operands read from guest memory instead (so the runtime can change them): insn -> address;
+#          the physics pushes its 16 ms step (0.016f) as an argument, the address holds the same constant (camera.c).
+VERSIONS = {
+    0x362dfdc2: dict(name='v10', hooked={0x44e3e0, 0x447b10, 0x47d9d0, 0x421120, 0x422740, 0x421050, 0x43b290, 0x444e10, 0x446980},
+                     push={0x440403: 0x4c864c}),
+    0x36acae44: dict(name='v11', hooked={0x44e720, 0x447e50, 0x47dfe0, 0x4211d0, 0x422900, 0x421100, 0x43b5c0, 0x445170, 0x446ce0},
+                     push={0x440743: 0x4c9674}),
+    0x40e074ad: dict(name='v11c', hooked={0x44f4c0, 0x448c10, 0x47e550, 0x421370, 0x422ab0, 0x4212a0, 0x43b720, 0x4452c0, 0x447390},
+                     push={0x4408e3: 0x4c99cc}),
+}
+HOOKED_CALLS = set(); PUSH_FROM_MEM = {}; PFX = 'f_'
 FPSRC = {0: 'add', 1: 'mul', 4: 'sub', 5: 'subr', 6: 'div', 7: 'divr'}
 
 
@@ -105,7 +114,7 @@ class Lifter:
         if t in fins:
             s = f'goto {self.lab(t)};'
         elif t in self.funcs:
-            s = f'{{ f_{t:x}(); goto UNWIND; }}'
+            s = f'{{ {PFX}{t:x}(); goto UNWIND; }}'
         else:
             raise Unimpl('branch to non-entry')
         return f'if ({cond}) {s}' if cond else s
@@ -284,7 +293,7 @@ class Lifter:
                 t = ops[0].imm
                 e(f'esp -= 4; W32(esp, 0x{nxt:x}u);')
                 if t in HOOKED_CALLS: e(f'dispatch(0x{t:x}u); if (RA != 0x{nxt:x}u) goto UNWIND;')
-                elif t in self.funcs: e(f'f_{t:x}(); if (RA != 0x{nxt:x}u) goto UNWIND;')
+                elif t in self.funcs: e(f'{PFX}{t:x}(); if (RA != 0x{nxt:x}u) goto UNWIND;')
                 else: raise Unimpl('call to non-function')
             else:
                 e(f'{{ u32 t_ = {self.rd(ops[0], 4)}; esp -= 4; W32(esp, 0x{nxt:x}u); dispatch(t_); if (RA != 0x{nxt:x}u) goto UNWIND; }}')
@@ -474,6 +483,8 @@ class Lifter:
                 if m in ('ret', 'retn', 'jmp', 'int3', 'hlt', 'ud2') or m.startswith('ret'):
                     break
                 a += i.size
+        if fa not in dec:                       # entry does not decode: a data word taken for a code pointer
+            raise Unimpl('junk function (undecodable entry)')
         addrs = sorted(dec)
         fins = set(addrs)
         JUNK = {'vmread', 'movnti', 'aam', 'aad', 'int', 'retf', 'sldt', 'les', 'lds', 'int1', 'bound',
@@ -498,7 +509,7 @@ class Lifter:
                     lines.append(f'  goto {self.lab(prev_fall)};')
                     targets.add(prev_fall)
                 elif prev_fall in self.funcs:
-                    lines.append(f'  f_{prev_fall:x}(); goto UNWIND;')
+                    lines.append(f'  {PFX}{prev_fall:x}(); goto UNWIND;')
                 else:
                     lines.append(f'  UNIMPL(0x{prev_fall:x}, "fallthrough to unknown");')
                 prev_fall = None
@@ -515,7 +526,7 @@ class Lifter:
             falls = not (m in ('ret', 'retn', 'jmp', 'int3', 'hlt', 'ud2') or m.startswith('ret'))
             prev_fall = a + i.size if falls else None
         if prev_fall is not None:
-            if prev_fall in self.funcs: lines.append(f'  f_{prev_fall:x}(); goto UNWIND;')
+            if prev_fall in self.funcs: lines.append(f'  {PFX}{prev_fall:x}(); goto UNWIND;')
             else: lines.append('  UNIMPL(0x%x, "fell off function");' % prev_fall)
         rets = set()
         for a_, i_ in dec.items():
@@ -524,7 +535,7 @@ class Lifter:
                 rets.add(i_.operands[0].imm & 0xffffffff)
         targets |= rets
         out_tail = [' UNWIND:; switch (RA) { ' + ' '.join(f'case 0x{r_:x}u: goto {self.lab(r_)};' for r_ in sorted(rets)) + ' default: return; }']
-        hdr = [f'void f_{fa:x}(void) {{', '  u8 CF = 0, ZF = 0, SF = 0, OF = 0, PF = 0; (void)CF; (void)ZF; (void)SF; (void)OF; (void)PF;', f'  goto {self.lab(fa)};']
+        hdr = [f'void {PFX}{fa:x}(void) {{', '  u8 CF = 0, ZF = 0, SF = 0, OF = 0, PF = 0; (void)CF; (void)ZF; (void)SF; (void)OF; (void)PF;', f'  goto {self.lab(fa)};']
         for l in lines:
             if isinstance(l, tuple):
                 if l[1] in targets: out.append(f' {self.lab(l[1])}:;')
@@ -535,11 +546,19 @@ class Lifter:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('exe'); ap.add_argument('db')
+    ap.add_argument('exe'); ap.add_argument('db', nargs='?')
+    ap.add_argument('--print-version', action='store_true', help="print the version's name (v10, v11) and exit")
     ap.add_argument('--func'); ap.add_argument('--all')
     ap.add_argument('--per', type=int, default=400)
     a = ap.parse_args()
     img = Image(a.exe)
+    global PFX
+    v = VERSIONS.get(img.stamp)
+    if not v: sys.exit(f'unknown race.bin version (PE timestamp 0x{img.stamp:x})')
+    if a.print_version:
+        print(v['name']); return
+    HOOKED_CALLS.update(v['hooked']); PUSH_FROM_MEM.update(v['push']); PFX = v['name'] + '_f_'
+    tab = v['name'] + '_gen_tab'
     db = sqlite3.connect(a.db)
     lf = Lifter(img, db)
     if a.func:
@@ -548,7 +567,7 @@ def main():
     os.makedirs(a.all, exist_ok=True)
     fl = sorted(lf.funcs)
     with open(f'{a.all}/gen.h', 'w') as h:
-        h.write('#include "rt.h"\n' + ''.join(f'void f_{f:x}(void);\n' for f in fl))
+        h.write('#include "rt.h"\n' + ''.join(f'void {PFX}{f:x}(void);\n' for f in fl))
     for k in range(0, len(fl), a.per):
         with open(f'{a.all}/gen_{k // a.per:03d}.c', 'w') as c:
             c.write('#include "gen.h"\n#pragma GCC diagnostic ignored "-Wunused-label"\n')
@@ -557,11 +576,11 @@ def main():
                     c.write(lf.func(f) + '\n')
                 except Exception as ex:
                     lf.stats['FUNC FAIL ' + str(ex)] += 1
-                    c.write(f'void f_{f:x}(void) {{ UNIMPL(0x{f:x}, "lift failure"); }}\n')
+                    c.write(f'void {PFX}{f:x}(void) {{ UNIMPL(0x{f:x}, "lift failure"); }}\n')
     with open(f'{a.all}/gen_tab.c', 'w') as t:
-        t.write('#include "gen.h"\nconst struct { u32 a; gfn f; } gen_tab[] = {\n' +
-                ''.join(f'  {{0x{f:x}, f_{f:x}}},\n' for f in fl) + '};\n' +
-                f'const unsigned gen_tab_n = {len(fl)};\n')
+        t.write(f'#include "gen.h"\nconst struct gen_ent {tab}[] = {{\n' +
+                ''.join(f'  {{0x{f:x}, {PFX}{f:x}}},\n' for f in fl) + '};\n' +
+                f'const unsigned {tab}_n = {len(fl)};\n')
     print('unimpl stats (insns):', sum(lf.stats.values()))
     for k, v in lf.stats.most_common(40):
         print(f'  {v:6d}  {k}')

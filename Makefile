@@ -1,25 +1,37 @@
 # make            -> build/viper (lifted game + shims)
-# make gen        -> re-run the lifter
+# make gen        -> disassemble and translate the game: every folder in GAMES that exists, one translation per
+#                    version (build/v10, build/v11); the program then runs any of those versions
 # make OPT=-O2    -> optimized build
 # make windows    -> build/win/viper.exe (cross-compiled with MinGW-w64) + dist/ViperRecomp-win64.zip
 PY      ?= .venv/bin/python -I
 OPT     ?= -O0
-EXE     := Viper Racing/Data/race.bin
+GAMES   ?= "Viper Racing" "viper_racing_1.1" "viper_racing_1.1_community_1.2.5"
 B       := build
 CFLAGS  := $(OPT) -w -I$(B) -g
 RTOPT   ?= -O2
-RT      := plat.c rt.c shim.c gfxopts.c camera.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c com.c sdl.c threads.c main.c
+RT      := plat.c rt.c ver.c shim.c gfxopts.c camera.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c com.c sdl.c threads.c main.c
 
-GENSRC  := $(wildcard $(B)/gen_0*.c)
-OBJS    := $(GENSRC:.c=.o) $(B)/gen_tab.o $(patsubst %.c,$(B)/%.o,$(RT))
+# the translations generated so far (build/v10, build/v11), each built in (-DHAVE_v10 ...)
+VDIRS   := $(patsubst %/gen_tab.c,%,$(wildcard $(B)/v*/gen_tab.c))
+VERDEF  := $(foreach d,$(VDIRS),-DHAVE_$(notdir $(d)))
+GENSRC  := $(foreach d,$(VDIRS),$(wildcard $(d)/gen_0*.c))
+GENOBJ  := $(GENSRC:.c=.o) $(addsuffix /gen_tab.o,$(VDIRS))
+OBJS    := $(GENOBJ) $(patsubst %.c,$(B)/%.o,$(RT))
 
 all: $(B)/viper
 $(B)/viper: $(OBJS)
 	gcc -o $@ $^ -lm -lSDL3 -lpthread
 $(B)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
 	gcc $(CFLAGS) -c $< -o $@
-$(B)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h
+$(B)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/ver.h
 	gcc $(CFLAGS) $(RTOPT) -I runtime -c $< -o $@
+# rebuilt when the set of translations changes
+$(B)/vers.stamp: FORCE
+	@mkdir -p $(B); echo '$(VERDEF)' | cmp -s - $@ || echo '$(VERDEF)' > $@
+FORCE:
+$(B)/ver.o $(B)/dbg/ver.o $(B)/win/ver.o: $(B)/vers.stamp
+$(B)/ver.o $(B)/dbg/ver.o: CFLAGS += $(VERDEF)
+$(B)/win/ver.o: WCFLAGS += $(VERDEF)
 # GPU backend shaders: GLSL -> SPIR-V, embedded as C arrays (glslangValidator: Fedora glslang, Debian glslang-tools)
 SHADERS := runtime/shaders/d3d.vert $(addprefix runtime/shaders/,d3d.frag copy.frag hload.frag down.frag comp.frag)
 $(B)/gpu_shaders.h: $(SHADERS)
@@ -31,16 +43,17 @@ $(B)/gpu.o $(B)/win/gpu.o: $(B)/gpu_shaders.h
 RASTOPT := -O3 -fno-math-errno
 $(B)/raster.o: RTOPT += $(RASTOPT)
 gen:
-	$(PY) tools/lift.py "$(EXE)" analysis/race.db --all $(B)/
+	@mkdir -p $(B); rm -f $(B)/gen_*.c $(B)/gen_*.o $(B)/gen.h
 	cp runtime/rt.h runtime/shim.h $(B)/
-.PHONY: all gen
+	sh tools/gen.sh "$(PY)" $(B) $(GAMES)
+.PHONY: all gen FORCE
 
 # debug build with a ring buffer of the last executed guest instructions dumped on fatal errors
 $(B)/dbg/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
-	@mkdir -p $(B)/dbg; gcc $(CFLAGS) -DRT_TRACE -DRT_RING -c $< -o $@
+	@mkdir -p $(dir $@); gcc $(CFLAGS) -DRT_TRACE -DRT_RING -c $< -o $@
 $(B)/dbg/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h
 	@mkdir -p $(B)/dbg; gcc $(CFLAGS) -DRT_TRACE -DRT_RING -I runtime -c $< -o $@
-DOBJS := $(GENSRC:$(B)/%.c=$(B)/dbg/%.o) $(B)/dbg/gen_tab.o $(patsubst %.c,$(B)/dbg/%.o,$(RT))
+DOBJS := $(GENOBJ:$(B)/%=$(B)/dbg/%) $(patsubst %.c,$(B)/dbg/%.o,$(RT))
 $(B)/viper_dbg: $(DOBJS)
 	gcc -o $@ $^ -lm -lSDL3 -lpthread
 dbg: $(B)/viper_dbg
@@ -51,10 +64,10 @@ WCC     ?= x86_64-w64-mingw32-gcc
 WB      := $(B)/win
 WSYS    ?= /usr/x86_64-w64-mingw32/sys-root/mingw
 WCFLAGS := $(OPT) -w -I$(B) -D__USE_MINGW_ANSI_STDIO=1
-WOBJS   := $(GENSRC:$(B)/%.c=$(WB)/%.o) $(WB)/gen_tab.o $(patsubst %.c,$(WB)/%.o,$(RT))
+WOBJS   := $(GENOBJ:$(B)/%=$(WB)/%) $(patsubst %.c,$(WB)/%.o,$(RT))
 WDIST   := dist/ViperRecomp-win64
 $(WB)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
-	@mkdir -p $(WB); $(WCC) $(WCFLAGS) -c $< -o $@
+	@mkdir -p $(dir $@); $(WCC) $(WCFLAGS) -c $< -o $@
 $(WB)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/plat.h
 	@mkdir -p $(WB); $(WCC) $(WCFLAGS) $(RTOPT) -I runtime -c $< -o $@
 $(WB)/raster.o: RTOPT += $(RASTOPT)
