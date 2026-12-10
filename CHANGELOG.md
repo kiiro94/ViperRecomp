@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to ViperRecomp. Versions follow `MAJOR.MINOR.PATCH`: before 1.0, a minor version adds features or
+noticeable changes and a patch version only fixes bugs.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-10
+
+### Fixes
+- Fixed the crash to desktop after about 6–7 races (at race start or End Race).
+- Gamepad triggers on separate axes: you can brake and accelerate at the same time; Steam Input on the Steam Deck now
+  sees every axis.
+- Camera: no more wobble when reversing the steering at high frame rates.
+- Widescreen: no white bar when the mouse cursor touches the edge of a menu.
+- Version 1.0: the rear-view mirror now has 1.1's size and field of view.
+
+### Performance
+- About 50% faster game code.
+- GPU renderer at Custom resolutions and fullscreen: the CPU no longer waits for the GPU every frame (Tested on a Steam
+  Deck OLED: a stable 90 fps).
+
+## [0.0.1] - 2026-12-09
+
+First version.
+
+- Static recompilation of Viper Racing for Linux (x86-64) and Windows, with an AppImage for Linux.
+- Supports the game's version 1.0, Sierra's official 1.1 patch and the community-patched 1.1 (v1.2.5); the version is
+  detected at startup.
+- Vulkan GPU renderer (default) with 2x/4x/8x MSAA, and a CPU renderer.
+- Custom resolutions, including widescreen (hor+), and borderless fullscreen (Alt+Enter); the race view extends
+  behind the top HUD strip.
+- Frame rate setting (62 / SYNC / MAX) with per-frame physics above 62 fps, and an FPS counter.
+- Gamepad support with rumble, and throttle and brake usable together on the triggers; rear-view mirror in every
+  camera view; tachometer in the corner of widescreen views.
+- Fixes for money and date formatting (career funds and prices).
+
+[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.0.1...v0.1.0
+[0.0.1]: https://github.com/kiiro94/ViperRecomp/releases/tag/v0.0.1
