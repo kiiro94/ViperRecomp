@@ -75,27 +75,35 @@ void list_unimplemented(void) {
     for (int i = 0; i < nimports; i++) if (!imports[i].s && !imports[i].cfn) fprintf(stderr, "  missing: %s!%s\n", imports[i].dll, imports[i].name);
 }
 
-/* ---- guest heap: first-fit free list over a dedicated guest region ---- */
-#define GH_BASE 0x20000000u
+/* ---- guest heap: first-fit free list over a dedicated guest region ----
+ * Above the main thread's stack (0x2ff00000-0x30000000, main.c): the heap used to start at 0x20000000 and, with every
+ * race's surfaces leaked, reached the stack after about 7 races, overwrote return addresses and crashed the game. */
+#define GH_BASE 0x30000000u
 #define GH_END  0x60000000u
 static u32 gh_top = GH_BASE;
 struct gh_free { u32 addr, size; };
 static struct gh_free freelist[8192]; static int nfree;
 #define HDR 16
 
+/* Free blocks are kept sorted by address and merged with free neighbours; allocation is best-fit (the smallest free
+ * block that fits), and a free block at the top gives its space back. Before, first-fit without merging let small
+ * allocations carve up big freed blocks (the community build allocates 32 MB per race), so the heap kept growing. */
+static int fl_find(u32 a) { int lo = 0, hi = nfree; while (lo < hi) { int m = (lo + hi) / 2; if (freelist[m].addr < a) lo = m + 1; else hi = m; } return lo; }
+static void fl_remove(int i) { memmove(&freelist[i], &freelist[i + 1], (size_t)(nfree - i - 1) * sizeof *freelist); nfree--; }
 u32 gh_alloc(u32 size, int zero) {
     u32 need = (size + 15) & ~15u; if (need < 16) need = 16;
-    for (int i = 0; i < nfree; i++) {
-        if (freelist[i].size >= need) {
-            u32 a = freelist[i].addr, sz = freelist[i].size;
-            if (sz - need >= 32) { freelist[i].addr += need + HDR; freelist[i].size = sz - need - HDR; }
-            else { need = sz; freelist[i] = freelist[--nfree]; }
-            W32(a - 4, need);
-            if (zero) memset(G + a, 0, need);
-            return a;
-        }
+    int best = -1;
+    for (int i = 0; i < nfree; i++)
+        if (freelist[i].size >= need && (best < 0 || freelist[i].size < freelist[best].size)) { best = i; if (freelist[i].size == need) break; }
+    if (best >= 0) {
+        u32 a = freelist[best].addr, sz = freelist[best].size;
+        if (sz - need >= 32) { freelist[best].addr += need + HDR; freelist[best].size = sz - need - HDR; }   /* stays sorted */
+        else { need = sz; fl_remove(best); }
+        W32(a - 4, need);
+        if (zero) memset(G + a, 0, need);
+        return a;
     }
-    if (gh_top + HDR + need > GH_END) return 0;
+    if (gh_top + HDR + need > GH_END) { fprintf(stderr, "[heap] guest heap full (%u bytes wanted)\n", size); return 0; }
     u32 a = gh_top + HDR; gh_top = a + need;
     W32(a - 4, need);
     if (zero) memset(G + a, 0, need);
@@ -103,8 +111,23 @@ u32 gh_alloc(u32 size, int zero) {
 }
 u32 gh_size(u32 p) { return R32(p - 4); }
 void gh_free(u32 p) {
-    if (!p || nfree >= 8192) return;
-    freelist[nfree++] = (struct gh_free){p, R32(p - 4)};
+    if (!p || p < GH_BASE + HDR || p >= gh_top) return;
+    u32 sz = R32(p - 4);
+    int i = fl_find(p);
+    if (i < nfree && freelist[i].addr == p) return;                  /* already free */
+    if (i > 0 && freelist[i - 1].addr + freelist[i - 1].size > p - HDR) return;   /* inside a free block: not ours */
+    if (i > 0 && freelist[i - 1].addr + freelist[i - 1].size == p - HDR) {        /* merge with the block before */
+        i--; freelist[i].size += HDR + sz;
+    } else {
+        if (nfree >= 8192) return;
+        memmove(&freelist[i + 1], &freelist[i], (size_t)(nfree - i) * sizeof *freelist); nfree++;
+        freelist[i] = (struct gh_free){p, sz};
+    }
+    if (i + 1 < nfree && freelist[i].addr + freelist[i].size == freelist[i + 1].addr - HDR) {   /* and the one after */
+        freelist[i].size += HDR + freelist[i + 1].size; fl_remove(i + 1);
+    }
+    W32(freelist[i].addr - 4, freelist[i].size);
+    if (freelist[i].addr + freelist[i].size == gh_top) { gh_top = freelist[i].addr - HDR; fl_remove(i); }   /* the top */
 }
 u32 gh_realloc(u32 p, u32 size, int zero) {
     if (!p) return gh_alloc(size, zero);
@@ -148,3 +171,4 @@ u32 import_register_dynamic(const char *name, int nargs, u32 (*cfn)(void *), voi
     imports[nimports] = (struct import){"com", name, NULL, cfn, ctx, nargs};
     return IMPORT_BASE + 4 * nimports++;
 }
+u32 gh_top_get(void) { return gh_top; }

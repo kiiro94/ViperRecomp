@@ -612,3 +612,55 @@
   view's result (one wait per frame instead of two). No gain on the RX 7800 XT nor on the Steam Deck (GPU wait
   stayed ~22% of the frame at 8x MSAA): the race view's GPU time is what is waited for, and the mirror batch is
   too small to hide it.
+- No readback for hi-res batches (gpu.c KEY / gpu_materialize): the batch's region of guest memory is filled with
+  KEY (RGB565 0x07F8, bright cyan) and the 1x comparison texture (c) is cleared to KEY, instead of downloading the result and
+  waiting for the GPU. The window composition already shows the hi-res image wherever guest memory equals c, so the
+  game's 2D (HUD, pause menu) still shows on top. The real 1x result is kept in g->r and copied into guest memory
+  (KEY pixels only, synchronous) when the game reads the surface as a source (Blt, BltFast, Texture::Load), before
+  CPU drawing, when the renderer, the hi-res size or the display mode changes, and when a frame is not composed on
+  the GPU. Only hi-res (Custom/fullscreen); 1x keeps the readback. GPU wait 21% -> 0%: desktop 1280x800 race
+  ~266 -> ~328 fps; headless gamescope 1280x800@90 drawing 14% -> 8% of the frame. Checked: menus identical, Quick
+  Race car previews, race at 1280x800 and 3440x1440 (HUD, mirror, moved tachometer, top strip), pause menu, End Race
+  -> results. KEY was first 0x0841, which turned out to be the game's
+  own dark grey (gear box, panels: 186e6 of 12e9 pixels): the gear box showed the 3D through it. A histogram of every
+  frame (menus, races on 3 tracks, pause, results; 1.0, 1.1, community) found no pixel within +-12 levels of 0x07F8. `VIPER_GPU_READBACK=1`
+  restores the readback.
+  Only in frames with the race view (g->band: a full-width batch from the top strip down; the mirror batch follows
+  it). A first version used camera_racing() (race camera ran in the last 0.2 s), but that camera code also runs
+  for the menus' 3D previews once a race was played: Quick Race after a race was garbled. The menus redraw only what
+  changes and keep the rest of the old picture: with KEY there (Quick Race car previews, the starting grid) they
+  showed stale 3D while moving between screens (Steam Deck report; up to 2300 px off in fullscreen captures). Menu
+  batches read back as before (KEY left over is first materialized); menus now match the readback path exactly.
+  Steam Deck OLED: steady 90 at SYNC, up to ~150 fps at MAX (was 75-80).
+- Widescreen side columns (comp.frag): the frame's edge pixel continues sideways only where the game's 2D covers
+  both edges of that row (fades, full-screen overlays). The mouse cursor touching one edge in a composed menu
+  (Quick Race, starting grid) drew a white bar from the cursor to the screen edge.
+- Camera wobble at SYNC/MAX with per-frame physics (camera.c): the camera controller runs on its own 16 ms clock,
+  but only inside game ticks, and at 90 Hz the game runs 3 ticks per shown frame, 0.1, 0.7 and 10 ms apart. The
+  controller saw the car where the tick found it, so its smoothing got uneven car movement per 16 ms and the camera
+  wobbled when the car turned quickly (steering reversals, crashes). Now the car's transform (car + 0x38) is
+  interpolated to the controller's exact 16 ms instant between the ticks around it, written for the controller call
+  and put back afterwards; the in-between blending is relative to that same car position. Measured on the shown
+  frames (headless gamescope 1280x800@90, swinging left/right): camera yaw acceleration p95 3032 -> 318 deg/s2,
+  lateral 183 -> 35.
+- Rear-view mirror in 1.0 sized like 1.1 (runtime/mirror.c, tools/disasm.py): 1.0 draws it at a fixed 128x32 at
+  y 64, centred, with a frame of fixed lines; 1.1 scales it to 128 * W / 640 by 32 * H / 480 (160x40 at 800x600,
+  204x51 at 1024x768). 1.0's viewport call (0x4487a0 from 0x45beb0) and frame lines (0x44c260 from 0x45c090) are
+  hooked and get 1.1's sizes. 1.0 also passes a raw 20.0 as the mirror's field of view in radians (0x460210, a
+  much wider view); 1.1 reads it from the mirror_fov setting (default 98 degrees, range 25-160, 0x460930). The
+  push is edited at translation time to 98 degrees in radians. Checked at all three resolutions: same viewport,
+  same projection (2.30074) and the same picture as 1.1.
+- Crash after about 7 races (at race start or End Race): nothing the game released was ever freed, about 30 MB of
+  guest heap per race, and the heap started at 0x20000000 with the main thread's stack at 0x2ff00000-0x30000000
+  inside it. Race 7 grew the heap into the stack, overwrote return addresses and the game jumped to 0 (headless:
+  `[boot] returned ... RA=0x0`, every version, any renderer). Fixed:
+  - the heap starts at 0x30000000, above the stack (shim.c);
+  - released surfaces are collected at each new primary surface (screen change): pixel memory, GPU textures and
+    targets, rasterizer caches, COM id, texture handle (shim_dx.c surf_gc, gpu.c gpu_surf_free, raster.c
+    raster_surf_free). Kept: referenced surfaces, their attachments, the current render target; the previous primary's
+    flip chain is freed even though the game never releases it (lost after a mode change, as in DirectDraw);
+  - the COM id table grows (was 4096 entries, unchecked) and reuses collected ids; texture handles are reused;
+  - the heap is best-fit with merged free blocks and gives back its top (the community build's 32 MB block per race
+    was carved up by small allocations under first-fit);
+  - CloseHandle frees events (one leaked per race, 63 at most).
+  20 start/End Race cycles on each version: no crash, heap flat at 25-30 MB (community 57-89 MB).

@@ -51,8 +51,11 @@ class Image:
     #  rear-view mirror in every camera view: 1.0 and 1.1 draw it only in views 0-2 (`cmp eax, 2; je` in the "mirror
     #  wanted?" function: 1.0 0x45dab0, 1.1 0x45de60); the community build draws it in views 0-7 (`cmp eax, 7; jbe`),
     #  which is copied here.
+    #  rear-view mirror's field of view in 1.0: its projection (0x460210) passes a raw 20.0 as the angle in radians, a
+    #  much wider view than 1.1, which reads it from the mirror_fov setting (default 98 degrees, in radians 1.71042;
+    #  0x460930); 1.0 gets 1.1's default.
     UNPATCH = {0x40e074ad: {0x4673d7: (b'\x90\x90', b'\x74\x27')},
-               0x362dfdc2: {0x45dac4: (b'\x02\x74', b'\x07\x76')},
+               0x362dfdc2: {0x45dac4: (b'\x02\x74', b'\x07\x76'), 0x460211: (b'\x00\x00\xa0\x41', b'\x21\xef\xda\x3f')},
                0x36acae44: {0x45de74: (b'\x02\x74', b'\x07\x76')}}
 
     def unpatch(self):

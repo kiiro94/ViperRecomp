@@ -95,7 +95,8 @@ static com_fn find_override(const char *family, const char *m) {
 }
 
 /* ---- guest object blocks: [0]=vtbl ptr  [4]=magic/iface index  [8]=host comobj* (low 32 bits via table) ---- */
-static struct comobj *objtab[4096]; static int nobjtab = 1;
+static struct comobj **objtab; static int nobjtab = 1, capobj;       /* id -> object; grows (was 4096 fixed and unchecked) */
+static int *freeids; static int nfreeids, capfreeids;              /* slots of collected objects (com_forget) */
 struct slotctx { struct iface *ifc; int idx; };
 
 struct comobj *com_new(int kind, const char *name, void *priv) {
@@ -103,6 +104,14 @@ struct comobj *com_new(int kind, const char *name, void *priv) {
 }
 static struct iface *iface_by_name(const char *n) { for (int i = 0; i < (int)NIF; i++) if (!strcmp(ifaces[i].name, n)) return &ifaces[i]; return NULL; }
 struct comobj *com_obj(u32 p) { u32 id = R32(p + 8); return id < (u32)nobjtab ? objtab[id] : NULL; }
+/* o was collected: its interface pointers no longer resolve and its slot is reused */
+void com_forget(struct comobj *o) {
+    for (int i = 1; i < nobjtab; i++) if (objtab[i] == o) {
+        objtab[i] = NULL;
+        if (nfreeids >= capfreeids) { capfreeids = capfreeids ? capfreeids * 2 : 1024; freeids = realloc(freeids, capfreeids * sizeof *freeids); }
+        freeids[nfreeids++] = i;
+    }
+}
 const char *com_iface(u32 p) { u32 i = R32(p + 4); return i < NIF ? ifaces[i].name : "?"; }
 
 static u32 generic(void *ctx);
@@ -131,8 +140,15 @@ u32 com_make(struct comobj *o, const char *iface_name) {
     if (!f) { fprintf(stderr, "com_make: unknown interface %s\n", iface_name); exit(76); }
     build(f);
     u32 id = 0;
-    for (u32 i = 1; i < (u32)nobjtab; i++) if (objtab[i] == o) id = i;
-    if (!id) { id = nobjtab++; objtab[id] = o; }
+    for (u32 i = 1; i < (u32)nobjtab; i++) if (objtab[i] == o) { id = i; break; }
+    if (!id) {
+        if (nfreeids) id = (u32)freeids[--nfreeids];
+        else {
+            if (nobjtab >= capobj) { capobj = capobj ? capobj * 2 : 4096; objtab = realloc(objtab, capobj * sizeof *objtab); }
+            id = nobjtab++;
+        }
+        objtab[id] = o;
+    }
     u32 p = gh_alloc(16, 1);
     W32(p, f->vtbl); W32(p + 4, (u32)(f - ifaces)); W32(p + 8, id);
     o->refs++;

@@ -19,6 +19,8 @@ struct qtri { struct svx v[3]; int st; };              /* queued triangle, st = 
 /* GPU backend (gpu.c) */
 int gpu_unavailable(void);                             /* Vulkan could not be set up (or failed): CPU fallback */
 int gpu_active(void);                                  /* GPU renderer selected and working */
+void gpu_materialize(struct surf *s);                   /* KEY placeholders in s's memory -> the real GPU pixels */
+void gpu_materialize_all(void);
 int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t nsq, u16 *out_copy);
 void gpu_clear_z(struct surf *t, int x0, int y0, int x1, int y1);
 void gpu_clear_c(struct surf *t, int x0, int y0, int x1, int y1, u32 pix);

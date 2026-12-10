@@ -52,7 +52,7 @@ static SDL_GPUBuffer *vbuf; static u32 vcap;
 
 struct gtex { SDL_GPUTexture *t, *k; int w, h; u32 ver; int has_key; };
 #define MAXCLR 16
-struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms, *hi[2], *zh; int w, h, n, hw, hh, ox, cw, band, hcur, hfresh; unsigned drawn_seq;
+struct grt { SDL_GPUTexture *c, *z, *src, *ms, *zms, *hi[2], *zh, *r; struct surf *t; int w, h, n, hw, hh, ox, cw, band, hcur, hfresh; unsigned drawn_seq;
              int nclr, clr_all; int clr[MAXCLR][4]; int ncc; int cc[MAXCLR][5]; };
 
 struct gvert { float pos[4], uv[2], col[4], spec[4]; };
@@ -60,6 +60,18 @@ struct gvert { float pos[4], uv[2], col[4], spec[4]; };
 struct gunif { int t[4], w[4], m[4], m2[4]; float fogc[4]; };
 
 double prof_wait;
+/* Hi-res batches do not read their result back into guest memory (the CPU would wait for the GPU every frame): the
+ * batch's region of guest memory is filled with KEY instead, and so is the 1x "last GPU result" texture (c) that
+ * the hi-res passes compare guest memory against. Where the game's 2D code draws afterwards (HUD) the pixel is no
+ * longer KEY and shows; where KEY remains, the window shows the hi-res image. The real 1x result is kept in r and
+ * copied into guest memory only when the game reads the pixels as a source (Blt, BltFast, Texture::Load), when the
+ * window image is not composed on the GPU (renderer or size change) and before CPU drawing: gpu_materialize. */
+#define KEY 0x07F8u      /* RGB565 (0, 63, 24), bright cyan: no frame of the game uses it or any colour near it (histogram
+                          * of 12e9 pixels: menus, races on 3 tracks, pause, results, all three versions). 0x0841, the
+                          * first choice, is the game's own dark grey (gear box, panels). */
+static struct grt *kg;                                /* the target whose batches left KEY in guest memory */
+static void materialize_all(void);
+static int key_mode(void) { static int m = -1; if (m < 0) m = getenv("VIPER_GPU_READBACK") == NULL; return m; }
 int gpu_active(void) { return renderer_on && !gpu_failed; }
 int gpu_unavailable(void) { return gpu_failed; }
 
@@ -108,6 +120,7 @@ void gpu_apply_setting(void) {
     int want = renderer_want ? 1 : 0;
     if (want == renderer_on) return;
     if (want && !gpu_init()) { renderer_on = 0; return; }
+    if (!want) materialize_all();                     /* the CPU renderer draws over guest memory */
     renderer_on = want;
     fprintf(stderr, "[gpu] renderer: %s\n", renderer_on ? "GPU (Vulkan)" : "CPU");
 }
@@ -169,7 +182,7 @@ static void ensure_buf(SDL_GPUTransferBuffer **b, u32 *cap, u32 need, SDL_GPUTra
     *b = SDL_CreateGPUTransferBuffer(dev, &ci); *cap = n;
 }
 static void rel(SDL_GPUTexture **t) { if (*t) SDL_ReleaseGPUTexture(dev, *t); *t = NULL; }
-static void release_cfg(struct grt *g) { rel(&g->src); rel(&g->ms); rel(&g->zms); rel(&g->hi[0]); rel(&g->hi[1]); rel(&g->zh); }
+static void release_cfg(struct grt *g) { if (g == kg) materialize_all(); rel(&g->r); rel(&g->src); rel(&g->ms); rel(&g->zms); rel(&g->hi[0]); rel(&g->hi[1]); rel(&g->zh); }
 static SDL_GPUTexture *mk(int w, int h, SDL_GPUTextureFormat f, SDL_GPUTextureUsageFlags u, int n) {
     SDL_GPUTextureCreateInfo ti = {0};
     ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = w; ti.height = h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
@@ -187,6 +200,7 @@ static int ensure_cfg(struct grt *g, int n, int hw, int hh, int cw) {
     int W = hw, H = hh, ok = 1;
     const SDL_GPUTextureFormat C = SDL_GPU_TEXTUREFORMAT_B5G6R5_UNORM, D = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
     ok &= !!(g->src = mk(g->w, g->h, C, SDL_GPU_TEXTUREUSAGE_SAMPLER, 1));
+    if (hires) ok &= !!(g->r = mk(g->w, g->h, C, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, 1));
     if (hires) for (int i = 0; i < (n > 1 ? 2 : 1); i++) ok &= !!(g->hi[i] = mk(W, H, C, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, 1));
     if (n > 1) { ok &= !!(g->ms = mk(W, H, C, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, n)); ok &= !!(g->zms = mk(W, H, D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, n)); }
     else if (hires) ok &= !!(g->zh = mk(W, H, D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, 1));
@@ -203,7 +217,7 @@ static struct grt *target_of(struct surf *t, int n, int hw, int hh, int cw) {
     if (g && (g->w != t->w || g->h != t->h)) {
         rel(&g->c); rel(&g->z); release_cfg(g); free(g); g = t->grt = NULL;
     }
-    if (g) { ensure_cfg(g, n, hw, hh, cw); return g; }
+    if (g) { g->t = t; ensure_cfg(g, n, hw, hh, cw); return g; }
     g = calloc(1, sizeof *g); g->w = t->w; g->h = t->h; g->clr_all = 1; g->n = 1; g->hw = g->cw = t->w; g->hh = t->h;
     SDL_GPUTextureCreateInfo ti = {0};
     ti.type = SDL_GPU_TEXTURETYPE_2D; ti.width = t->w; ti.height = t->h; ti.layer_count_or_depth = 1; ti.num_levels = 1;
@@ -511,6 +525,12 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     if (hires && g->hfresh) { rx0 = ry0 = 0; rx1 = W; ry1 = H; }   /* new hi-res image: load the whole surface */
     if (rx0 >= rx1 || ry0 >= ry1) { rx0 = ry0 = 0; rx1 = ry1 = 1; } /* drawn only in the sides: a token region */
     int rw = rx1 - rx0, rh = ry1 - ry0;
+    /* KEY only in frames with the race view (found above: g->band, reset at each presentation; the mirror batch
+     * comes after it): that view is redrawn whole every frame. Menus redraw only what changes and keep the rest of
+     * the old picture, which must then hold real pixels (the race camera also runs for the menus' 3D previews once
+     * a race was played, so it cannot tell). */
+    int keyed = hires && !out_copy && key_mode() && g->band > 0;
+    if (!keyed && kg) materialize_all();
 
     /* textures that need (re)uploading */
     u32 up_tex = 0;
@@ -641,9 +661,18 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     if (hires) {                                          /* the 1x result: box-filtered hi-res image */
         if (ns > 1) g->hcur ^= 1;
         SDL_GPUTexture *tx[1] = {g->hi[g->hcur]}; SDL_Rect r1 = {rx0, ry0, rw, rh};
-        fs_pass(cb, g->c, W, H, SDL_GPU_LOADOP_LOAD, p_down, tx, 1, uu, &r1);
+        fs_pass(cb, keyed ? g->r : g->c, W, H, SDL_GPU_LOADOP_LOAD, p_down, tx, 1, uu, &r1);
     }
     g->drawn_seq = present_seq;
+    if (keyed) {                                          /* no readback: KEY in c and in guest memory */
+        SDL_GPUColorTargetInfo kt = {0}; kt.texture = g->c; kt.load_op = SDL_GPU_LOADOP_CLEAR; kt.store_op = SDL_GPU_STOREOP_STORE;
+        kt.clear_color.r = (KEY >> 11) / 31.0f; kt.clear_color.g = ((KEY >> 5) & 63) / 63.0f; kt.clear_color.b = (KEY & 31) / 31.0f; kt.clear_color.a = 1;
+        SDL_EndGPURenderPass(SDL_BeginGPURenderPass(cb, &kt, 1, NULL));
+        if (!SDL_SubmitGPUCommandBuffer(cb)) { fprintf(stderr, "[gpu] submit failed (%s): switching to the CPU renderer\n", SDL_GetError()); gpu_failed = 1; return 0; }
+        for (int y = ry0; y < ry1; y++) { u16 *p = (u16 *)(G + T->data + (size_t)y * T->pitch); for (int x = rx0; x < rx1; x++) p[x] = KEY; }
+        g->t = T; kg = g;
+        return 1;
+    }
 
     cp = SDL_BeginGPUCopyPass(cb);
     { SDL_GPUTextureRegion src = {0}; src.texture = g->c; src.x = rx0; src.y = ry0; src.w = rw; src.h = rh; src.d = 1;
@@ -687,12 +716,58 @@ static SDL_GPUTexture *comp_out; static int comp_w, comp_h; static int comp_vali
 /* Called once per presented frame, with the flipped surface (front) and the surface the frame was drawn into (back,
  * which owns the GPU target). Returns the window image at k x the game's resolution, or NULL to present the game's
  * frame as it is (1x, no 3D drawn this frame, CPU renderer, ...). */
+/* KEY pixels of s's memory take the real 1x result (synchronous: waits for the GPU) */
+void gpu_materialize(struct surf *s) {
+    struct grt *g = kg;
+    if (!g || !g->r || !dev || !s || s->bpp != 16 || s->w != g->w || s->h != g->h) return;
+    int any = 0;
+    for (int y = 0; y < s->h && !any; y++) { const u16 *p = (const u16 *)(G + s->data + (size_t)y * s->pitch); for (int x = 0; x < s->w; x++) if (p[x] == KEY) { any = 1; break; } }
+    if (!any) return;
+    u32 bytes = AL((u32)g->w * g->h * 2);
+    ensure_buf(&downbuf, &downcap, bytes, SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD);
+    if (!downbuf) return;
+    SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(dev);
+    SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+    SDL_GPUTextureRegion src = {0}; src.texture = g->r; src.w = g->w; src.h = g->h; src.d = 1;
+    SDL_GPUTextureTransferInfo dst = {downbuf, 0, (Uint32)g->w, (Uint32)g->h}; SDL_DownloadFromGPUTexture(cp, &src, &dst);
+    SDL_EndGPUCopyPass(cp);
+    SDL_GPUFence *fe = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
+    if (!fe) return;
+    Uint64 t0 = SDL_GetTicksNS();
+    SDL_WaitForGPUFences(dev, true, &fe, 1); SDL_ReleaseGPUFence(dev, fe);
+    prof_wait += (SDL_GetTicksNS() - t0) * 1e-9;
+    const u16 *d = SDL_MapGPUTransferBuffer(dev, downbuf, false); if (!d) return;
+    for (int y = 0; y < s->h; y++) {
+        u16 *p = (u16 *)(G + s->data + (size_t)y * s->pitch); const u16 *q = d + (size_t)y * g->w;
+        for (int x = 0; x < s->w; x++) if (p[x] == KEY) p[x] = q[x];
+    }
+    SDL_UnmapGPUTransferBuffer(dev, downbuf);
+}
+/* every surface the size of the keyed target (the back buffer and the front, which Flip swaps with it) */
+static void materialize_all(void) {
+    struct grt *g = kg; if (!g) return;
+    extern int surf_chain(struct surf **, int); struct surf *ch[8]; int n = surf_chain(ch, 8), self = 0;
+    for (int i = 0; i < n; i++) { gpu_materialize(ch[i]); self |= ch[i] == g->t; }
+    if (g->t && !self) gpu_materialize(g->t);
+    kg = NULL;
+}
+void gpu_materialize_all(void) { materialize_all(); }
+/* t is being collected (shim_dx.c surf_gc): its GPU resources go; its memory goes too, so nothing to materialize */
+void gpu_surf_free(struct surf *t) {
+    struct grt *g = t->grt;
+    if (g) { if (g == kg) kg = NULL; rel(&g->c); rel(&g->z); release_cfg(g); free(g); t->grt = NULL; }
+    struct gtex *x = t->gtex;
+    if (x) { if (dev) { if (x->t) SDL_ReleaseGPUTexture(dev, x->t); if (x->k) SDL_ReleaseGPUTexture(dev, x->k); } free(x); t->gtex = NULL; }
+}
 SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h, int *ox, int *cw) {
     unsigned seq = present_seq++;
     comp_valid = 0;
-    if (!gpu_active() || !dev || !front || !back || front->bpp != 16) return NULL;
+    if (!gpu_active() || !dev || !front || !back || front->bpp != 16) { if (kg) materialize_all(); return NULL; }
     struct grt *g = back->grt;
-    if (!g || (g->hw == g->w && g->hh == g->h) || g->drawn_seq != seq || g->w != front->w || g->h != front->h) return NULL;
+    if (!g || (g->hw == g->w && g->hh == g->h) || (g->drawn_seq != seq && g != kg) || g->w != front->w || g->h != front->h) {
+        if (kg) materialize_all();                   /* the window shows guest memory itself */
+        return NULL;
+    }
     int W = g->hw, H = g->hh;
     if (!comp_out || comp_w != W || comp_h != H) {
         rel(&comp_out);

@@ -217,6 +217,7 @@ void sdl_pump(void) {
 }
 
 static struct surf *last_front;
+void sdl_surf_free(struct surf *s) { if (last_front == s) last_front = NULL; }
 static void save_shot(void) {                    /* the game's frame (hi-res image if any), not the scaled window */
     struct surf *f = last_front; if (!f || f->bpp != 16) return;
     static u32 *hb; extern int gpu_compose_read(u32 *out);

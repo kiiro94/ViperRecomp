@@ -42,12 +42,60 @@ static void display_pf(struct surf *s, int bpp) {
 }
 static struct surf *S(struct comobj *o) { return (struct surf *)o->priv; }
 
+/* every surface not yet collected (surf_gc) */
+static struct comobj **all_surfs; static int nsurfs, capsurfs;
 static struct comobj *new_surface(int w, int h, int bpp, u32 caps) {
     struct surf *s = calloc(1, sizeof *s);
     s->w = w; s->h = h; s->caps = caps; display_pf(s, bpp);
     s->pitch = (w * bpp / 8 + 3) & ~3;
     s->data = gh_alloc(s->pitch * h, 1);
-    return com_new(K_SURF, "Surface", s);
+    struct comobj *o = com_new(K_SURF, "Surface", s);
+    if (nsurfs >= capsurfs) { capsurfs = capsurfs ? capsurfs * 2 : 1024; all_surfs = realloc(all_surfs, capsurfs * sizeof *all_surfs); }
+    all_surfs[nsurfs++] = o;
+    return o;
+}
+static struct comobj *dd_primary;
+/* Surfaces the game has released (refcount 0) are collected when it builds a new primary surface, i.e. at a screen
+ * change (race start, race end), when nothing of the old screen is in use any more: guest pixel memory, GPU
+ * textures, rasterizer caches, the COM id and the texture handle. Kept: surfaces still referenced, everything
+ * attached to them (flip chain, z-buffer: the game may release its own pointer to those while they are in use), and
+ * the renderer's current target, unless they belong to the previous primary's flip chain. Before this nothing was
+ * ever freed: about 30 MB of guest heap and 270 COM ids per race. */
+static void surf_gc(void) {
+    extern struct comobj *raster_root(void);
+    u8 *live = calloc(nsurfs ? nsurfs : 1, 1), *old = calloc(nsurfs ? nsurfs : 1, 1);
+    int changed = 1;
+    struct comobj *root = raster_root();
+    /* the previous primary and its flip chain: after a display mode change they are lost, as in DirectDraw; the game
+     * keeps a reference to each old primary and never releases it (about 7 MB a race) */
+    for (struct comobj *c = dd_primary; c; ) {
+        int k = -1; for (int i = 0; i < nsurfs; i++) if (all_surfs[i] == c) k = i;
+        if (k < 0 || old[k]) break;
+        old[k] = 1; c = S(c)->back;
+    }
+    for (int i = 0; i < nsurfs; i++) if (!old[i] && (all_surfs[i]->refs > 0 || all_surfs[i] == root)) live[i] = 1;
+    while (changed) {                                 /* attachments of live surfaces are live */
+        changed = 0;
+        for (int i = 0; i < nsurfs; i++) if (live[i]) {
+            struct surf *s = S(all_surfs[i]);
+            for (int j = 0; j < nsurfs; j++) if (!live[j] && !old[j] && (all_surfs[j] == s->back || all_surfs[j] == s->zbuf)) { live[j] = 1; changed = 1; }
+        }
+    }
+    int n = 0, freed = 0; u64 bytes = 0;
+    for (int i = 0; i < nsurfs; i++) {
+        struct comobj *o = all_surfs[i];
+        if (live[i]) { all_surfs[n++] = o; continue; }
+        struct surf *s = S(o);
+        extern void gpu_surf_free(struct surf *), raster_surf_free(struct comobj *), sdl_surf_free(struct surf *);
+        gpu_surf_free(s); raster_surf_free(o); sdl_surf_free(s);
+        if (o == dd_primary) dd_primary = NULL;
+        bytes += (u64)s->pitch * s->h;
+        gh_free(s->data); s->data = 0; s->w = s->h = 0; s->back = s->zbuf = NULL;
+        com_forget(o); freed++;
+    }
+    nsurfs = n; free(live); free(old);
+    extern u32 gh_top_get(void);
+    if (freed) fprintf(stderr, "[dd] freed %d released surfaces (%llu KB), %d kept, heap %u MB\n", freed, (unsigned long long)(bytes >> 10), nsurfs, (gh_top_get() - 0x30000000u) >> 20);
 }
 
 COM(IDirectDraw, SetCooperativeLevel) { return 0; }
@@ -87,12 +135,20 @@ COM(IDirectDraw, EnumDisplayModes) {          /* (flags, desc*, ctx, cb) */
     }
     return 0;
 }
+/* the primary surface and its back buffers, in chain order (GPU: placeholder pixels may sit in any of them) */
+int surf_chain(struct surf **out, int max) {
+    int n = 0; struct comobj *c = dd_primary;
+    while (c && n < max) { out[n++] = S(c); c = S(c)->back; if (c == dd_primary) break; }
+    return n;
+}
 COM(IDirectDraw, CreateSurface) {             /* (DDSURFACEDESC*, IDirectDrawSurface**, outer) */
     u32 d = A(1), flags = R32(d + 4), caps = R32(d + 104);
     int w = (flags & 4) ? R32(d + 12) : dd_mode_w, h = (flags & 2) ? R32(d + 8) : dd_mode_h, bpp = dd_mode_bpp;
     struct comobj *so;
     if (caps & 0x200) {                                                    /* primary surface (+ flip chain) */
-        so = new_surface(dd_mode_w, dd_mode_h, dd_mode_bpp, caps); S(so)->is_primary = 1;
+        extern void gpu_materialize_all(void); gpu_materialize_all();
+        surf_gc();
+        so = new_surface(dd_mode_w, dd_mode_h, dd_mode_bpp, caps); S(so)->is_primary = 1; dd_primary = so;
         int nb = (flags & 0x20) ? R32(d + 20) : 0; struct comobj *prev = so;
         for (int i = 0; i < nb; i++) { struct comobj *b = new_surface(dd_mode_w, dd_mode_h, dd_mode_bpp, 0x4 | 0x8 | 0x2000 | (caps & 0x4000)); S(prev)->back = b; prev = b; }
         fprintf(stderr, "[dd] primary surface %dx%dx%d, %d back buffer(s)\n", dd_mode_w, dd_mode_h, dd_mode_bpp, nb);
@@ -175,6 +231,7 @@ COM(IDirectDrawSurface, Blt) { raster_flush();                  /* (dstRECT*, sr
     }
     struct comobj *so = com_obj(A(2)); if (!so) return 0;
     struct surf *s = S(so); int sx = 0, sy = 0, sw = s->w, sh = s->h;
+    extern void gpu_materialize(struct surf *); gpu_materialize(s);
     if (sr) { sx = (s32)R32(sr); sy = (s32)R32(sr + 4); sw = (s32)R32(sr + 8) - sx; sh = (s32)R32(sr + 12) - sy; }
     if (sx < 0 || sy < 0 || sx + sw > s->w || sy + sh > s->h || sw <= 0 || sh <= 0 || s->bpp != d->bpp) return 0;
     int key = (flags & 0x8000) && s->has_ckey;
@@ -191,6 +248,7 @@ COM(IDirectDrawSurface, Blt) { raster_flush();                  /* (dstRECT*, sr
 COM(IDirectDrawSurface, BltFast) { raster_flush();              /* (x, y, srcSurface, srcRECT*, trans) */
     S(o)->tdirty = 1;
     struct surf *d = S(o); struct comobj *so = com_obj(A(3)); if (!so) return 0; struct surf *s = S(so);
+    extern void gpu_materialize(struct surf *); gpu_materialize(s);
     int x = A(1), y = A(2), sx = 0, sy = 0, sw = s->w, sh = s->h;
     if (A(4)) { sx = (s32)R32(A(4)); sy = (s32)R32(A(4) + 4); sw = (s32)R32(A(4) + 8) - sx; sh = (s32)R32(A(4) + 12) - sy; }
     if (x < 0 || y < 0 || x + sw > d->w || y + sh > d->h || s->bpp != d->bpp) return 0;

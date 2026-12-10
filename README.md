@@ -19,12 +19,14 @@ One program runs any of them: at startup it identifies `race.bin` and uses the m
 versions with a message.
 
 Differences you may notice:
-- 1.1 adds Sierra's fixes: replay controls usable at high resolutions, a mirror sized for the resolution, the
+- 1.1 adds Sierra's fixes: replay controls usable at high resolutions, a mirror sized for the resolution (also
+  applied to 1.0 here), the
   `-nointro` flag, force-feedback strength, a garage lock-up and multiplayer fixes.
 - 1.1 community adds 16 controller buttons instead of 8, and several joysticks. Its third-party edit that puts the
   spoiler on every car is undone here, so cars look as in 1.0 and 1.1.
 - Rear-view mirror: 1.0 and 1.1 drew it only in the first three camera views; here every version draws it in views 0
-  to 7, as the community build does. In 1.0 it keeps its original fixed size, which is small at high resolutions.
+  to 7, as the community build does. In 1.0 it gets 1.1's size and field of view (1.0's was a fixed 128x32 with a much
+  wider view).
 
 Sierra's patcher is a 16-bit Windows installer. On Linux it runs under a 32-bit Wine (Fedora: `wine-core.i686`); the
 64-bit-only Wine crashes on it.
@@ -257,6 +259,7 @@ the original game does not read (the Screen Resolution choice itself stays in th
 | `VIPER_NOSOUND=1` | no audio |
 | `VIPER_FILTER=0` / `1` | force point sampling / bilinear filtering (default: what the game asks for) |
 | `VIPER_RENDERER=cpu` / `gpu` | renderer for this run, overriding the saved setting (not saved) |
+| `VIPER_GPU_READBACK=1` | GPU renderer at Custom or fullscreen: copy each frame's 3D back to the game like at 1x (slower; for comparisons) |
 | `VIPER_FULLSCREEN=0` / `1` | fullscreen for this run, until Alt+Enter or the menu changes it |
 | `VIPER_FPS=62` / `vsync` / `uncapped` | frame rate for this run (not saved) |
 | `VIPER_VARSTEP=0` | at SYNC/MAX, keep the original fixed 16 ms physics steps |

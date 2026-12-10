@@ -112,6 +112,11 @@ static void phys_pre(void) {
 struct xf { float r[3][3], p[3]; };                /* rows of the rotation, position */
 static struct xf cam[2], rel[2], carh[2];           /* last two grid steps: world camera, in the car's frame, car */
 static int nhist, world;
+/* the car at the previous tick (variable steps): the controller sees the car where it was at its own 16 ms instant,
+ * interpolated between the ticks around it, not where the tick happens to find it (at 90 Hz the ticks come 0.1,
+ * 0.7 and 10 ms apart: the controller's smoothing saw the car move by uneven amounts and the camera wobbled when
+ * the car turned quickly) */
+static struct xf car_prev, car_saved; static u64 car_prev_t; static int car_prev_ok, car_moved;
 
 static void rd(struct xf *x, u32 a) { float *f = (float *)(G + a); memcpy(x->r, f, 36); memcpy(x->p, f + 9, 12); }
 static void wr(const struct xf *x, u32 a) { float *f = (float *)(G + a); memcpy(f, x->r, 36); memcpy(f + 9, x->p, 12); }
@@ -150,7 +155,18 @@ static void cam_pre(void) {
         else cam_acc += t - cam_last;
         cam_last = t;
         cam_ran = cam_acc >= TICK_NS;
-        if (cam_ran) { cam_acc -= TICK_NS; if (cam_acc > TICK_NS) cam_acc = TICK_NS; return; }
+        if (cam_ran) {
+            cam_acc -= TICK_NS; if (cam_acc > TICK_NS) cam_acc = TICK_NS;
+            struct xf now; u32 car = R32(CAR_LIST + 4 * R32(CAR_INDEX));
+            if (car && car_prev_ok && car_xf(&now) && t > car_prev_t) {
+                u64 tg = t - cam_acc;                   /* the controller's instant */
+                if (tg > car_prev_t) {
+                    struct xf at; lerp(&car_prev, &now, (float)((double)(tg - car_prev_t) / (double)(t - car_prev_t)), &at);
+                    car_saved = now; wr(&at, car + 0x38); car_moved = 1;
+                }
+            }
+            return;
+        }
         rt_hook_skip = 1; eax = ret_eax; return;
     }
     cam_last = 0;
@@ -163,11 +179,17 @@ static void cam_post(void) {
     if (ran) { memcpy(last_cam, G + arg, CAM_SIZE); ret_eax = eax; have = 1; }
     if (!vs_on) { if (!ran) memcpy(G + arg, last_cam, CAM_SIZE); nhist = 0; return; }
     /* variable steps: the car moves every frame, the controller on the grid; interpolate between grid steps */
-    struct xf car, out; int have_car = car_xf(&car);
+    struct xf car, out, gcar; int have_car = car_xf(&car);
+    gcar = car;
+    if (car_moved) {                                /* the controller saw the car at its instant: put it back */
+        u32 c = R32(CAR_LIST + 4 * R32(CAR_INDEX)); if (c) wr(&car_saved, c + 0x38);
+        car = car_saved; car_moved = 0;
+    }
+    if (have_car) { car_prev = car; car_prev_t = SDL_GetTicksNS(); car_prev_ok = 1; }
     if (ran) {
         cam[0] = cam[1]; rel[0] = rel[1]; carh[0] = carh[1];
         rd(&cam[1], arg);
-        if (have_car) { carh[1] = car; to_car(&cam[1], &car, &rel[1]); }
+        if (have_car) { carh[1] = gcar; to_car(&cam[1], &gcar, &rel[1]); }
         if (nhist < 2) nhist++;
         if (nhist == 2 && have_car) {               /* trackside view: the camera stays while the car moves */
             float dc[3], dk[3];

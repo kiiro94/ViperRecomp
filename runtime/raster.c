@@ -13,6 +13,7 @@ static float mat_world[16], mat_view[16], mat_proj[16], mat_wvp[16];
 static int wvp_dirty = 1;
 static struct { int x, y, w, h; float cx, cy, cw, ch, minz, maxz; } vp = {0, 0, 640, 480, -1, 1, 2, 2, 0, 1};
 static struct comobj *tex_by_handle[4096]; static u32 next_tex_handle = 1;
+static u32 free_handles[4096]; static int nfree_handles;     /* handles of collected textures */
 static float mat_by_handle[256][4]; static u32 next_mat_handle = 1;    /* diffuse rgba of materials, for viewport background */
 static u32 bg_material;
 static struct comobj *cur_target;
@@ -558,7 +559,7 @@ void raster_flush(void) {
     double t_start = now();
     if (prof_on < 0) prof_on = getenv("VIPER_PROF") != NULL;
     prof_flushes++; prof_tris += ntq;
-    if (!flush_gpu()) cpu_bands();
+    if (!flush_gpu()) { gpu_materialize_all(); cpu_bands(); }
     ntq = 0; nsq = 0; st_fresh = 1;
     ms_gen++;                                         /* samples reload from the surface in the next batch */
     apply_msaa(); gpu_apply_setting();
@@ -702,6 +703,19 @@ COM(IDirect3DViewport2, Clear) {               /* (count, D3DRECT*, flags: 1 tar
     return 0;
 }
 struct comobj *d3d_last_target;
+/* the surface the next frame draws into: kept by the collector (shim_dx.c surf_gc) */
+struct comobj *raster_root(void) { return cur_target ? cur_target : d3d_last_target; }
+/* o is being collected: forget every reference to it and free its caches */
+void raster_surf_free(struct comobj *o) {
+    struct surf *s = o->priv;
+    for (u32 i = 1; i < next_tex_handle && i < 4096; i++) if (tex_by_handle[i] == o) { tex_by_handle[i] = NULL; free_handles[nfree_handles++] = i; }
+    if (cur_target == o) cur_target = NULL;
+    if (d3d_last_target == o) d3d_last_target = NULL;
+    if (T == s) T = NULL; if (Z == s) Z = NULL; if (tex == s) tex = NULL;
+    for (int i = 0; i < nms_targets; i++) if (ms_targets[i] == s) ms_targets[i] = ms_targets[--nms_targets];
+    struct msbuf *m = s->ms; if (m) { free(m->c); free(m->z); free(m->pgen); free(m); s->ms = NULL; }
+    free(s->tcache); free(s->tkey); s->tcache = NULL; s->tkey = NULL;
+}
 
 COM(IDirect3DMaterial2, SetMaterial) {         /* D3DMATERIAL: dwSize, diffuse rgba ... */
     float *f = (float *)(G + A(1) + 4); float *m = o->priv; memcpy(m, f, 16);
@@ -715,11 +729,13 @@ COM(IDirect3DMaterial2, GetHandle) {
 }
 COM(IDirect3DTexture2, GetHandle) {            /* (device, *handle): handle -> this surface */
     for (u32 i = 1; i < next_tex_handle; i++) if (tex_by_handle[i] == o) { W32(A(2), i); return 0; }
-    u32 h = next_tex_handle++; if (h < 4096) tex_by_handle[h] = o; W32(A(2), h); return 0;
+    u32 h = nfree_handles ? free_handles[--nfree_handles] : next_tex_handle++;
+    if (h < 4096) tex_by_handle[h] = o; W32(A(2), h); return 0;
 }
 COM(IDirect3DTexture2, Load) {                 /* copy pixels (and colour key) from a source texture surface */
     raster_flush();
     struct surf *d = o->priv; struct comobj *so = com_obj(A(1)); if (!so) return 0; struct surf *s = so->priv;
+    gpu_materialize(s);
     int rows = d->h < s->h ? d->h : s->h, bytes = (d->pitch < s->pitch ? d->pitch : s->pitch);
     for (int y = 0; y < rows; y++) memcpy(G + d->data + y * d->pitch, G + s->data + y * s->pitch, bytes);
     d->ckey_lo = s->ckey_lo; d->ckey_hi = s->ckey_hi; d->has_ckey = s->has_ckey; d->tdirty = 1;

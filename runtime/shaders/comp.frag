@@ -32,11 +32,13 @@ void main() {
         return;
     }
     if (side) {
-        /* side column: the hi-res image, unless the game's 2D covers the frame's edge pixel on this row (fades,
-         * full-screen overlays): then that edge pixel continues sideways */
-        ivec2 e = ivec2(qx < 0.0 ? 0 : a.x - 1, q.y);
+        /* side column: the hi-res image, unless the game's 2D covers both edge pixels of the frame on this row
+         * (fades, full-screen overlays): then this side's edge pixel continues sideways. One edge alone is a sprite
+         * touching it (the mouse cursor), which must not smear across the side column. */
+        ivec2 e = ivec2(qx < 0.0 ? 0 : a.x - 1, q.y), e2 = ivec2(qx < 0.0 ? a.x - 1 : 0, q.y);
         vec4 f = texelFetch(front, e, 0);
-        o_col = f == texelFetch(prev, e, 0) ? texelFetch(hi, h, 0) : f;
+        bool both = f != texelFetch(prev, e, 0) && texelFetch(front, e2, 0) != texelFetch(prev, e2, 0);
+        o_col = both ? f : texelFetch(hi, h, 0);
         return;
     }
     vec4 g = texelFetch(front, q, 0);

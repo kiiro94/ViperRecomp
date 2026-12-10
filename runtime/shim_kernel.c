@@ -399,6 +399,7 @@ SHIM(CreateFileA, 7) {
 SHIM(CloseHandle, 1) {
     struct handle *h = h_get(A(0));
     if (h) { if (h->fd >= 0) close(h->fd); if (h->dir) closedir(h->dir); h->kind = H_NONE; }
+    { extern void event_free(u32); event_free(A(0)); }   /* events were never freed: one per race, 63 at most */
     return 1;
 }
 SHIM(ReadFile, 5) {

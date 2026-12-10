@@ -113,6 +113,7 @@ void gsleep(u32 ms) {
 }
 void gyield(void) { if (nth > 1) { th[cur].state = T_READY; sched(); } }
 
+void event_free(u32 h) { if (h >= 0x9000 + 4 && h < 0x9000 + 4 * EV_MAX && !(h & 3)) events[(h - 0x9000) / 4].used = 0; }
 u32 event_create(void) { for (int i = 1; i < EV_MAX; i++) if (!events[i].used) { events[i].used = 1; return 0x9000 + i * 4; } return 0; }
 int event_from_handle(u32 h) { return (h >= 0x9000 && h < 0x9000 + 4 * EV_MAX) ? (h - 0x9000) / 4 : -1; }
 void event_pulse(u32 h) { int i = event_from_handle(h); if (i > 0) events[i].gen++; }

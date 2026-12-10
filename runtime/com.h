@@ -17,6 +17,7 @@ enum { K_DD = 1, K_SURF, K_PAL, K_CLIP, K_D3D, K_DEV, K_TEX, K_VP, K_MAT, K_LIGH
 /* create an interface pointer (guest address) for `o` of interface `iface_name` */
 u32 com_make(struct comobj *o, const char *iface_name);
 struct comobj *com_obj(u32 this_ptr);            /* host object behind a guest interface pointer */
+void com_forget(struct comobj *o);               /* o was collected: free its id */
 const char *com_iface(u32 this_ptr);             /* interface name of that pointer */
 struct comobj *com_new(int kind, const char *name, void *priv);
 

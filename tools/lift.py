@@ -30,7 +30,7 @@ JCC = {'j' + k for k in CC}
 #  push:   push-immediate operands read from guest memory instead (so the runtime can change them): insn -> address;
 #          the physics pushes its 16 ms step (0.016f) as an argument, the address holds the same constant (camera.c).
 VERSIONS = {
-    0x362dfdc2: dict(name='v10', hooked={0x44e3e0, 0x447b10, 0x47d9d0, 0x421120, 0x422740, 0x421050, 0x43b290, 0x444e10, 0x446980},
+    0x362dfdc2: dict(name='v10', hooked={0x44e3e0, 0x447b10, 0x47d9d0, 0x421120, 0x422740, 0x421050, 0x43b290, 0x444e10, 0x446980}| {0x4487a0, 0x44c260},
                      push={0x440403: 0x4c864c}),
     0x36acae44: dict(name='v11', hooked={0x44e720, 0x447e50, 0x47dfe0, 0x4211d0, 0x422900, 0x421100, 0x43b5c0, 0x445170, 0x446ce0},
                      push={0x440743: 0x4c9674}),
