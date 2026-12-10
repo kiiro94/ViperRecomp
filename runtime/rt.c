@@ -47,12 +47,15 @@ void dispatch(u32 t) {
         if (post) post();
         return;
     }
-    const struct gen_ent *tab = V->tab; unsigned n = *V->tab_n, lo = 0, hi = n;
-    while (lo < hi) {
-        unsigned mid = (lo + hi) / 2;
-        if (tab[mid].a < t) lo = mid + 1; else hi = mid;
+    /* guest address -> translated function: a direct table over the code range (a few MB), built on first use */
+    static gfn *dtab; static u32 dbase, dsize;
+    if (__builtin_expect(!dtab, 0)) {
+        const struct gen_ent *tab = V->tab; unsigned n = *V->tab_n;
+        dbase = tab[0].a; dsize = tab[n - 1].a - dbase + 1;
+        dtab = calloc(dsize, sizeof *dtab);
+        for (unsigned i = 0; i < n; i++) dtab[tab[i].a - dbase] = tab[i].f;
     }
-    if (lo < n && tab[lo].a == t) { tab[lo].f(); return; }
+    if (t - dbase < dsize && dtab[t - dbase]) { dtab[t - dbase](); return; }
     if (t >= 0xF0000000u && t < 0xF0004000u) { import_dispatch((t - 0xF0000000u) / 4); return; }
     if (rt_jb_set) { rt_err = "dispatch to unknown address"; rt_err_addr = t; rt_jb_code = 71; __builtin_longjmp(rt_jb, 1); }
     fprintf(stderr, "dispatch to unknown guest address 0x%x\n", t);

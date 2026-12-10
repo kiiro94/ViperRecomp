@@ -63,7 +63,8 @@ Playing
   the Custom size only apply in a window.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
   Throttle and brake can be bound to the two triggers (click the field, press the trigger); they work independently,
-  so you can brake and accelerate at the same time.
+  so you can brake and accelerate at the same time. The right stick can only be bound in the 1.1 community build
+  (1.0 and 1.1 read the left stick and the triggers only).
   Tick "Force Feedback" there for rumble.
 - Settings, saves and replays are stored in "Viper Racing\Config", as in the original game.
 

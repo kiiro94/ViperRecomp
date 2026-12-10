@@ -11,11 +11,19 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 typedef int8_t s8; typedef int16_t s16; typedef int32_t s32; typedef int64_t s64;
 
 extern u8 *G;                         /* guest base (4 GB reservation) */
+/* Guest memory is accessed through typed pointers. The game reads the same bytes as different types (a float stored
+ * and read back as an int, a word inside a dword), so every access type but u32 may alias anything; u32 accesses
+ * alias u32 data, which is the same type. That keeps the build correct with strict aliasing (-O2), which is much
+ * faster than -fno-strict-aliasing: the compiler still knows a guest u32 store leaves the x87 stack untouched. */
+typedef u16 __attribute__((may_alias)) a16;
+typedef float __attribute__((may_alias)) af32;
+typedef double __attribute__((may_alias)) af64;
+typedef long double __attribute__((may_alias)) af80;
 #define R8(a)  (*(u8 *)(G + (u32)(a)))
-#define R16(a) (*(u16 *)(G + (u32)(a)))
+#define R16(a) (*(a16 *)(G + (u32)(a)))
 #define R32(a) (*(u32 *)(G + (u32)(a)))
 #define W8(a, v)  (*(u8 *)(G + (u32)(a)) = (u8)(v))
-#define W16(a, v) (*(u16 *)(G + (u32)(a)) = (u16)(v))
+#define W16(a, v) (*(a16 *)(G + (u32)(a)) = (u16)(v))
 #define W32(a, v) (*(u32 *)(G + (u32)(a)) = (u32)(v))
 
 #define FS_BASE 0x7ffdf000u           /* guest address of the fake TEB */
@@ -64,7 +72,21 @@ static inline long double fpop(void) { long double v = ST(0); fvalid &= ~(1 << f
 static inline long double fprc(long double v) {
     switch ((fcw >> 8) & 3) { case 0: return (float)v; case 2: return (double)v; default: return v; }
 }
+/* rounding to an integer per the control word. Values below 2^62 in magnitude (all the game converts) take an inline
+ * path: the long double -> int64 conversion truncates exactly; floor/ceil adjust it, round-to-nearest-even uses
+ * nearbyintl only for exact halves. truncl & co. were library calls on every float-to-int conversion (MSVC's _ftol). */
 static inline long double fround_int(long double v) {
+    if (__builtin_expect(fabsl(v) < 0x1p62L, 1)) {
+        long long i = (long long)v; long double t = (long double)i;
+        switch ((fcw >> 10) & 3) {
+        case 3: return t == 0 ? copysignl(0.0L, v) : t;
+        case 1: if (t > v) t -= 1; return t == 0 ? copysignl(0.0L, v) : t;
+        case 2: if (t < v) t += 1; return t == 0 ? copysignl(0.0L, v) : t;
+        default: { long double f = v - t;
+            if (f > 0.5L) t += 1; else if (f < -0.5L) t -= 1; else if (f == 0.5L || f == -0.5L) return nearbyintl(v);
+            return t == 0 ? copysignl(0.0L, v) : t; }
+        }
+    }
     switch ((fcw >> 10) & 3) { case 0: return nearbyintl(v); case 1: return floorl(v); case 2: return ceill(v); default: return truncl(v); }
 }
 static inline void fcom_(long double a, long double b) {

@@ -34,6 +34,11 @@ $(B)/viper: $(OBJS)
 	gcc -o $@ $^ -lm -lSDL3 -lpthread
 $(B)/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
 	gcc $(CFLAGS) -c $< -o $@
+# the generated code includes copies of the runtime headers: keep them current
+$(B)/rt.h: runtime/rt.h
+	cp $< $@
+$(B)/shim.h: runtime/shim.h
+	cp $< $@
 $(B)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/ver.h
 	gcc $(CFLAGS) $(RTOPT) -I runtime -c $< -o $@
 # rebuilt when the set of translations changes

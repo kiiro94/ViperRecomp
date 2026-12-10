@@ -2,13 +2,13 @@
 # Build dist/ViperRecomp-x86_64.AppImage (run as `make appimage`, after `make gen`).
 # The program is compiled inside an Ubuntu 22.04 container (podman or docker; image from tools/appimage/Containerfile,
 # with SDL3 built from source), so the AppImage runs on glibc 2.35 and newer. Packing uses appimagetool, downloaded once
-# into build/ai/. Options: OPT (default -O1), JOBS (default: all cores), ENGINE (podman or docker).
+# into build/ai/. Options: OPT (default -O2), JOBS (default: all cores), ENGINE (podman or docker).
 set -e
 cd "$(dirname "$0")/.."
 ENGINE=${ENGINE:-$(command -v podman || command -v docker || true)}
 [ -n "$ENGINE" ] || { echo "appimage: needs podman or docker"; exit 1; }
 ls build/v*/gen_tab.c >/dev/null 2>&1 || { echo "appimage: no translations in build/; run make gen first"; exit 1; }
-OPT=${OPT:--O1}; JOBS=${JOBS:-$(nproc)}
+OPT=${OPT:--O2}; JOBS=${JOBS:-$(nproc)}
 IMG=viperrecomp-appimage
 
 "$ENGINE" build -q -t $IMG tools/appimage >/dev/null
@@ -17,6 +17,9 @@ case "$(basename "$ENGINE")" in
     podman) U="--userns=keep-id" ;;
     *)      U="--user $(id -u):$(id -g)" ;;
 esac
+# make does not track OPT: start over when it changed
+mkdir -p build/ai
+[ "$(cat build/ai/opt.stamp 2>/dev/null)" = "$OPT" ] || { rm -rf build/ai/*.o build/ai/v1*; echo "$OPT" > build/ai/opt.stamp; }
 "$ENGINE" run --rm $U -v "$PWD":/src:Z -w /src $IMG make -j"$JOBS" OPT="$OPT" ai-bin
 
 AD=build/ai/AppDir

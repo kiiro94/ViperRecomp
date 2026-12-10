@@ -78,14 +78,15 @@ The Linux version is built on Linux; the Windows version on Windows (MSYS2) or c
 
    It translates every game folder it finds; the program then supports the versions translated.
 
-4. Compile (about 30 seconds on 16 cores with all three versions; writes `build/viper`):
+4. Compile (about 45 seconds on 16 cores with all three versions; writes `build/viper`):
 
    ```
-   make -j$(nproc) OPT=-O1
+   make -j$(nproc) OPT=-O2
    ```
 
    `OPT` sets the optimisation level of the generated game code (the runtime is always optimised). The Makefile does
-   not track flag changes: after changing `OPT`, run `rm -f build/*.o` first.
+   not track flag changes: after changing `OPT`, run `rm -f build/*.o build/v*/*.o` first. `-O2` is clearly faster
+   than `-O1` (about 25% in a race).
 
 ## Linux: run
 
@@ -101,7 +102,11 @@ current folder. The window's size follows Options > Graphics > Screen Resolution
 - Widescreen races (Custom/fullscreen, GPU): the tachometer sits in the bottom-left corner of the wide image.
 - Gamepads: plug one in before starting, then use Options > Controls > joystick preset. Tick *Force Feedback* for rumble.
   Throttle and brake can go on the two triggers (bind them in Options > Controls by pressing each trigger) and work
-  independently: pressing both gives throttle and brake together, as with real pedals.
+  independently: pressing both gives throttle and brake together, as with real pedals. The game sees the left stick
+  as X/Y, the left trigger as Z, the right trigger as Rz and the right stick as Rx/Ry. 1.0 and 1.1 only read X, Y, Z
+  and Rz, so the right stick can't be bound there (the 1.1 community build reads it). Bindings made with an earlier
+  build on the triggers ("JB Up" for the right trigger) need to be made again.
+- Steam Deck / Steam Input: the game sees Steam's virtual controller like any gamepad, with the same axes.
 - Settings, saves and replays are written into `Viper Racing/Config`, as in the original game.
 - Messages are printed to the terminal.
 - The GPU renderer needs a Vulkan driver (Mesa's RADV, ANV or NVK, or NVIDIA's driver); without one the game uses the
@@ -164,7 +169,7 @@ statically).
 
    ```
    make gen
-   make -j$(nproc) OPT=-O1
+   make -j$(nproc) OPT=-O2
    ```
 
 The program is `dist/ViperRecomp-win64/viper.exe`; see [Windows: run](#windows-run). The generated C files have
@@ -176,7 +181,7 @@ Install the [Linux requirements](#requirements) and do steps 1 to 3 of the [Linu
 
 ```
 sudo dnf install mingw64-gcc mingw64-SDL3        # Fedora; other distros: a MinGW-w64 gcc and an SDL3 MinGW build
-make -j$(nproc) OPT=-O1 windows
+make -j$(nproc) OPT=-O2 windows
 ```
 
 If SDL3 for MinGW is installed somewhere else, pass `WSYS=/path/to/mingw/sysroot`.

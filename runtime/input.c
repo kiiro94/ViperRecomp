@@ -190,9 +190,12 @@ static float pad_axis(int k) {
     switch (k) {
     case 0: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.f;
     case 1: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.f;
-    case 2: return (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) - SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) / 32767.f; /* XInput-style shared Z */
+    /* each trigger on its own axis, resting at the centre and moving to one end: the game binds and reads them as two
+     * independent axis halves (throttle and brake together work). 1.0 and 1.1 read only X, Y, Z and Rz. */
+    case 2: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.f;
     case 3: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.f;
     case 4: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.f;
+    case 5: return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.f;
     default: return 0;
     }
 }
@@ -208,10 +211,8 @@ static u32 pad_pov(void) {
     return (u32)ang[y + 1][x + 1];
 }
 
-static struct joydev *joy_dev;                    /* the game's joystick device (for trigger_pre) */
 COM(IDirectInputDevice, GetDeviceState) {       /* (size, data*) */
     struct joydev *d = DEV; u32 n = A(1), p = A(2);
-    if (d->type == DEV_JOY) joy_dev = d;
     sdl_pump();
     memset(G + p, 0, n);
     if (d->type == DEV_KBD) { memcpy(G + p, di_keys, n < 256 ? n : 256); return 0; }
@@ -227,27 +228,10 @@ COM(IDirectInputDevice, GetDeviceState) {       /* (size, data*) */
     return 0;
 }
 
-/* Separate triggers. Like Windows' DirectInput driver for Xbox pads, both triggers share the Z axis (left minus
- * right), so binding throttle and brake to its two halves ("JB Up" / "JB Down") made them cancel each other: pressed
- * together, the game saw throttle minus brake. The game reads every analog binding through 0x446980(binding): binding
- * +0 type (2 = joystick axis half), +4 code (6 = Z negative half, 7 = Z positive half), +8 joystick. For those two
- * codes the hook answers with the one trigger that half stands for (right trigger = Z-, left trigger = Z+), scaled as
- * the game would (the device's range / deadzone, then (raw - 32768) / 32768), so both can be pressed at once.
- * Menu binding still sees the shared Z axis, so existing bindings and the joystick preset keep working. */
-#define BINDING_FN V->binding_fn
-extern int rt_hook_skip;
-static void trigger_pre(void) {
-    u32 b = R32(esp + 4);
-    if (!pad || !joy_dev || R32(b) != 2) return;
-    u32 code = R32(b + 4); if (code != 6 && code != 7) return;
-    float t = SDL_GetGamepadAxis(pad, code == 7 ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.f;
-    if (t < 0) t = 0; if (t > 1) t = 1;
-    float f = (scale_axis(joy_dev, 2, code == 7 ? t : -t) - 32768.f) / 32768.f;
-    if (f > 1) f = 1; if (f < -1) f = -1;
-    float r = code == 7 ? f : -f; if (r < 0) r = 0;
-    rt_hook_skip = 1; fpush(r);
-}
-void input_init(void) { rt_hook(BINDING_FN, trigger_pre, NULL); }
+/* Triggers: Windows' DirectInput driver for Xbox pads puts both on one Z axis (left minus right), so throttle and
+ * brake bound to its two halves cancelled out. Here the left trigger is Z and the right trigger Rz (see pad_axis), so
+ * they are independent and the game's own Control Detect sees each one. */
+void input_init(void) { }
 
 /* ---------------- force feedback -> SDL rumble ----------------
  * The game drives a force-feedback stick/wheel: two constant forces (X and Y axis, magnitude updated ~30x/s through

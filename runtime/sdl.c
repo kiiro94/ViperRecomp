@@ -6,6 +6,7 @@
 #include <SDL3/SDL.h>
 #include <time.h>
 
+double prof_present;
 static SDL_Window *win; static SDL_Renderer *ren; static SDL_Texture *tex;
 static SDL_GPUDevice *gdev; static int ren_gpu;      /* the GPU renderer's device, when presenting through it */
 static SDL_Texture *htex; static void *htex_src; static int htex_w, htex_h;   /* hi-res window image */
@@ -286,12 +287,6 @@ void present_hook(struct surf *f) {
         SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_PIXELART);   /* sharp, even at non-integer scales (fullscreen) */
         tex_w = f->w; tex_h = f->h; tex_bpp = f->bpp;
     }
-    if (f->bpp == 8) {               /* palettized: expand through the attached palette */
-        static u32 *rgb; rgb = realloc(rgb, f->w * f->h * 4);
-        u32 *pal = f->palette ? (u32 *)f->palette->priv : NULL;
-        for (int y = 0; y < f->h; y++) for (int x = 0; x < f->w; x++) { u32 e = pal ? pal[R8(f->data + y * f->pitch + x)] : 0; rgb[y * f->w + x] = ((e & 0xff) << 16) | (e & 0xff00) | ((e >> 16) & 0xff); }
-        SDL_UpdateTexture(tex, NULL, rgb, f->w * 4);
-    } else SDL_UpdateTexture(tex, NULL, G + f->data, f->pitch);
     /* hi-res: the composed window image (gpu.c); through the GPU renderer it stays on the GPU, otherwise read back */
     extern SDL_GPUTexture *gpu_compose(struct surf *front, struct surf *back, int *w, int *h, int *ox, int *cw); extern int gpu_compose_read(u32 *out);
     int hw = 0, hh = 0, hox = 0, hcw = 0; SDL_GPUTexture *ht = gpu_compose(f, present_back, &hw, &hh, &hox, &hcw);
@@ -319,6 +314,15 @@ void present_hook(struct surf *f) {
         }
         hires_frame = htex != NULL;
     }
+    /* the game's own frame: only uploaded when it is what is shown */
+    if (!hires_frame) {
+        if (f->bpp == 8) {               /* palettized: expand through the attached palette */
+            static u32 *rgb; rgb = realloc(rgb, f->w * f->h * 4);
+            u32 *pal = f->palette ? (u32 *)f->palette->priv : NULL;
+            for (int y = 0; y < f->h; y++) for (int x = 0; x < f->w; x++) { u32 e = pal ? pal[R8(f->data + y * f->pitch + x)] : 0; rgb[y * f->w + x] = ((e & 0xff) << 16) | (e & 0xff00) | ((e >> 16) & 0xff); }
+            SDL_UpdateTexture(tex, NULL, rgb, f->w * 4);
+        } else SDL_UpdateTexture(tex, NULL, G + f->data, f->pitch);
+    }
     if (hires_frame) set_presentation(hw, hh, hox, hcw, f->w, f->h);
     else set_presentation(f->w, f->h, 0, f->w, f->w, f->h);
     SDL_RenderClear(ren);
@@ -327,7 +331,9 @@ void present_hook(struct surf *f) {
     fps_counter();
     { extern double prof_raster; static double last; static struct timespec t0; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
       if (getenv("VIPER_PROF") && frames % 100 == 0) { double el = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
-        if (t0.tv_sec) fprintf(stderr, "[prof] frame %llu: %.1f fps, raster %.0f%%\n", (unsigned long long)frames, 100 / el, 100 * (prof_raster - last) / el);
+        extern double prof_wait, prof_present; static double lw, lp;
+        if (t0.tv_sec) fprintf(stderr, "[prof] frame %llu: %.1f fps, raster %.0f%% (gpu wait %.0f%%), present %.0f%%\n", (unsigned long long)frames, 100 / el, 100 * (prof_raster - last) / el, 100 * (prof_wait - lw) / el, 100 * (prof_present - lp) / el);
+        lw = prof_wait; lp = prof_present;
         { extern void raster_prof_report(double); raster_prof_report(100); }
         last = prof_raster; t0 = t; } }
     if (shot_at && frames == (u64)shot_at) save_shot();
@@ -336,7 +342,7 @@ void present_hook(struct surf *f) {
         if (s) { SDL_SavePNG(s, wshot_file); fprintf(stderr, "[sdl] saved window %s (%dx%d)\n", wshot_file, s->w, s->h); SDL_DestroySurface(s); }
         else fprintf(stderr, "[sdl] RenderReadPixels: %s\n", SDL_GetError());
     }
-    SDL_RenderPresent(ren);
+    { extern double prof_present; Uint64 t0 = SDL_GetTicksNS(); SDL_RenderPresent(ren); prof_present += (SDL_GetTicksNS() - t0) * 1e-9; }
     sdl_pump();
     if (exit_after && script_clock() >= exit_after) { fprintf(stderr, "[sdl] exit after %llu frames\n", (unsigned long long)frames); fflush(NULL); exit(0); }
 }

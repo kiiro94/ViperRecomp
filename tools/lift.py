@@ -353,8 +353,8 @@ class Lifter:
 
         if op in (0xd8, 0xdc, 0xde):
             if mod != 3:  # memory
-                if op == 0xd8: src, kinds = f'(long double)(*(float *)(G + {mem}))', None
-                elif op == 0xdc: src = f'(long double)(*(double *)(G + {mem}))'
+                if op == 0xd8: src, kinds = f'(long double)(*(af32 *)(G + {mem}))', None
+                elif op == 0xdc: src = f'(long double)(*(af64 *)(G + {mem}))'
                 else: src = f'(long double)(s16)R16({mem})'
                 if op == 0xde: src = f'(long double)(s16)R16({mem})'
                 if reg in (2, 3):
@@ -381,9 +381,9 @@ class Lifter:
             return
         if op == 0xd9:
             if mod != 3:
-                if reg == 0: e(f'fpush(*(float *)(G + {mem}));')
-                elif reg == 2: e(f'*(float *)(G + {mem}) = (float)ST(0);')
-                elif reg == 3: e(f'*(float *)(G + {mem}) = (float)ST(0); fpop();')
+                if reg == 0: e(f'fpush(*(af32 *)(G + {mem}));')
+                elif reg == 2: e(f'*(af32 *)(G + {mem}) = (float)ST(0);')
+                elif reg == 3: e(f'*(af32 *)(G + {mem}) = (float)ST(0); fpop();')
                 elif reg == 5: e(f'fcw = R16({mem});')
                 elif reg == 4: e(f'fcw = R16({mem}); fsw = R16({mem} + 4); ftop = (fsw >> 11) & 7;')
                 elif reg == 6: e(f'{{ memset(G + {mem}, 0, 28); W16({mem}, fcw); W16({mem} + 4, fsw_get()); W16({mem} + 8, 0xffff); }}')
@@ -425,14 +425,14 @@ class Lifter:
             if reg == 0: e(f'fpush((s32)R32({mem}));')
             elif reg == 2: e(f'W32({mem}, (s32)fround_int(ST(0)));')
             elif reg == 3: e(f'W32({mem}, (s32)fround_int(ST(0))); fpop();')
-            elif reg == 5: e(f'fpush(*(long double *)(G + {mem}));')
+            elif reg == 5: e(f'fpush(*(af80 *)(G + {mem}));')
             elif reg == 7: e(f'{{ long double v = ST(0); memcpy(G + {mem}, &v, 10); fpop(); }}')
             else: raise Unimpl('db mem /%d' % reg)
             return
         if op == 0xdd and mod != 3:
-            if reg == 0: e(f'fpush(*(double *)(G + {mem}));')
-            elif reg == 2: e(f'*(double *)(G + {mem}) = (double)ST(0);')
-            elif reg == 3: e(f'*(double *)(G + {mem}) = (double)ST(0); fpop();')
+            if reg == 0: e(f'fpush(*(af64 *)(G + {mem}));')
+            elif reg == 2: e(f'*(af64 *)(G + {mem}) = (double)ST(0);')
+            elif reg == 3: e(f'*(af64 *)(G + {mem}) = (double)ST(0); fpop();')
             elif reg == 7: e(f'W16({mem}, fsw_get());')
             else: raise Unimpl('dd mem /%d' % reg)
             return

@@ -59,6 +59,7 @@ struct gvert { float pos[4], uv[2], col[4], spec[4]; };
 #define AL(n) (((n) + 255u) & ~255u)
 struct gunif { int t[4], w[4], m[4], m2[4]; float fogc[4]; };
 
+double prof_wait;
 int gpu_active(void) { return renderer_on && !gpu_failed; }
 int gpu_unavailable(void) { return gpu_failed; }
 
@@ -650,7 +651,8 @@ int gpu_flush(const struct qtri *tq, size_t ntq, const struct rstate *sq, size_t
     SDL_EndGPUCopyPass(cp);
     SDL_GPUFence *fe = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
     if (!fe) { fprintf(stderr, "[gpu] submit failed (%s): switching to the CPU renderer\n", SDL_GetError()); gpu_failed = 1; return 0; }
-    SDL_WaitForGPUFences(dev, true, &fe, 1); SDL_ReleaseGPUFence(dev, fe);
+    { extern double prof_wait; Uint64 t0 = SDL_GetTicksNS();
+    SDL_WaitForGPUFences(dev, true, &fe, 1); SDL_ReleaseGPUFence(dev, fe); prof_wait += (SDL_GetTicksNS() - t0) * 1e-9; }
     const u8 *down = SDL_MapGPUTransferBuffer(dev, downbuf, false);
     for (int y = 0; y < rh; y++) {
         u8 *dst = out_copy ? (u8 *)(out_copy + (size_t)(ry0 + y) * W + rx0) : G + T->data + (size_t)(ry0 + y) * T->pitch + rx0 * 2;

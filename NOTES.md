@@ -574,3 +574,41 @@
   appimagetool (continuous) runs with --appimage-extract-and-run, so no FUSE is needed to build.
 - main.c: without a game-dir argument, "Viper Racing" is looked for next to $APPIMAGE (the .AppImage file) rather
   than next to the program, which is inside the read-only mount. Checked with the host build and a fake $APPIMAGE.
+
+## Gamepad axes: triggers on Z and Rz (2026-12-10)
+- Reported on Steam Deck (AppImage, Steam Input): only the left stick could be bound. Two causes:
+  1. 1.0 and official 1.1 read only four axes: the poll (1.0 0x416d30) converts DIJOYSTATE X, Y, Z, Rz (and Rx/Ry,
+     unused) into floats at 0x509888 (1.1 0x50abc8); binding codes 0/1 X, 2/3 Y, 4/5 Rz, 6/7 Z (halves), 8-15 the same
+     as 0..1 ranges. Our right stick is Rx/Ry, so it can't be used there. The community build reads 8 axes ("JoyC..").
+  2. The trigger separation hook on the binding reader (0x446980) answered with live values also when Control Detect
+     evaluates its rest snapshot (0x446de0 / 0x446e90 copy the snapshot into the state and call the reader), so the
+     difference was always 0 and triggers were never detected.
+- Now the left trigger is Z and the right trigger Rz, each resting at the centre (input.c pad_axis), and the hook is
+  gone: the triggers are two independent axes, detected normally ("Joy BDown" = Z+, "JB Right" = Rz+). Checked in
+  1.0: both bound in Control Detect; in a race, right trigger alone 48 mph after 6 s, both held 0 mph, releasing the
+  left trigger 31 mph 2 s later. Community: right stick binds as "JoyCLeft". Old trigger bindings must be redone.
+  V->binding_fn and the lifter's hook entry stay (unused).
+
+## Performance pass (2026-12-10)
+- Reported: Steam Deck OLED (90 Hz) runs at 65-75 fps even at SYNC/MAX while drawing ~8 W: single-thread bound.
+- Measured here (race at MAX, Custom 1280x800, 4x MSAA, RX 7800 XT / 5800X3D) with a SIGPROF sampler (temporary):
+  - truncl ~8%: fround_int (x87 fistp/frndint, MSVC _ftol) called libm. Now an inline path for |v| < 2^62 (checked
+    against libm in all four rounding modes, signed zeros and halves included).
+  - the generated code still included a stale build/rt.h (copied only by `make gen`): Makefile rule keeps the copies
+    of rt.h / shim.h current.
+  - dispatch(): binary search over ~9700 functions -> direct table over the code range (built on first use).
+  - the low-res frame was uploaded to the window texture every frame even when the hi-res image is shown: skipped.
+  - -O2 instead of -O1 for the generated code (+20%). Strict aliasing is part of the gain but the game type-puns guest
+    memory (float stored, read back as int; word inside dword), so float/double/long double/u16 guest accesses now use
+    may_alias types (rt.h a16/af32/af64/af80; lift.py emits af32 & co.). u32 stays plain. -fno-strict-aliasing would
+    cost ~6%; the unsafe build (no may_alias) was another ~25% faster but can reorder punned accesses.
+  - fps: 190 -> ~275 (host gcc 15) / ~290 (AppImage, gcc 11). Per frame now ~22% waiting on GPU fences (2 flushes +
+    readbacks), ~15% our D3D vertex path, the rest spread over hundreds of game functions.
+- Physics unchanged: right trigger 50 mph at 4.0 s (48 at 3.9 s before); all three versions race.
+- Further options if needed: pipeline the per-flush readback (lazy download / skip uploads of unchanged surfaces);
+  on Linux, guest accesses through __seg_gs (a separate address space, so they can't alias host globals) would get
+  the unsafe build's speed safely.
+- Tried and dropped: deferring the per-batch readback so the mirror batch continues on the GPU from the race
+  view's result (one wait per frame instead of two). No gain on the RX 7800 XT nor on the Steam Deck (GPU wait
+  stayed ~22% of the frame at 8x MSAA): the race view's GPU time is what is waited for, and the mirror batch is
+  too small to hide it.
