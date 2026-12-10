@@ -5,12 +5,15 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-11
+
 ### Graphics
-- The full Detail Level and Draw Distance sliders now go 4 times beyond the original's maximum: scenery, trees and
-  opponent cars switch to simpler models, and disappear, 4 times farther away, and trees and lampposts appear 4
-  times farther away, so much less pops in. Opponent cars keep their detailed model, and with it their reflective paint, up to 320 units
-  instead of 20. Every lower slider
-  step is unchanged. It costs about a third more triangles.
+- The full Detail Level and Draw Distance sliders now go beyond the original's maximum, so much less pops in:
+  - scenery is drawn, and switches to simpler models, 4 times farther away;
+  - trees and lampposts appear at 1200 units instead of 300;
+  - opponent cars keep their detailed model, and with it their reflective paint, up to 320 units instead of 20.
+
+  Every lower slider step is unchanged. It costs about a third more triangles.
 
 ### Paint Kit
 - Export and Import now confirm with a message showing the file: `Config\paint\paint.tga`. The original game gave
@@ -60,6 +63,7 @@ First version.
   camera view; tachometer in the corner of widescreen views.
 - Fixes for money and date formatting (career funds and prices).
 
-[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/kiiro94/ViperRecomp/releases/tag/v0.0.1
