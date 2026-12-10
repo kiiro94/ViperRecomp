@@ -5,6 +5,11 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+### Paint Kit
+- Export and Import now confirm with a message showing the file: `Config\paint\paint.tga`. The original game gave
+  no feedback when they worked, so they looked like they did nothing.
+- Export creates the `Config\paint` folder if it's missing, instead of failing with "Error exporting file".
+
 ### Fixes
 - Ghost car at SYNC/MAX frame rates: the race clock fell behind the cars after every stutter, so the ghost (and the
   lap timer and replays) ran slower than your car. The race clock now advances by exactly the time the physics ran.

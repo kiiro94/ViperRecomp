@@ -382,6 +382,7 @@ SHIM(WideCharToMultiByte, 8) {   /* (cp, flags, src, cchsrc, dst, cchdst, defcha
 }
 
 /* ---- files ---- */
+int shim_create_dirs;                   /* CreateFileA creating a file makes its missing folder (paintkit.c) */
 static void set_errno_error(void) { last_error = errno == ENOENT ? 2 : errno == EEXIST ? 80 : errno == EACCES ? 5 : 3; }
 SHIM(CreateFileA, 7) {
     char hp[2048]; const char *name = GS(A(0));
@@ -390,6 +391,11 @@ SHIM(CreateFileA, 7) {
     int flags = (access & 0x40000000) ? ((access & 0x80000000) ? O_RDWR : O_WRONLY) : O_RDONLY;
     switch (disp) { case 1: flags |= O_CREAT | O_EXCL; break; case 2: flags |= O_CREAT | O_TRUNC; break; case 4: flags |= O_CREAT; break; case 5: flags |= O_TRUNC; break; }
     int fd = open(hp, flags | O_BINARY, 0644);
+    if (fd < 0 && errno == ENOENT && shim_create_dirs && (flags & O_CREAT)) {    /* paintkit.c: Export's folder */
+        char dir[2048]; snprintf(dir, sizeof dir, "%s", hp);
+        char *sl = strrchr(dir, '/'); if (!sl) sl = strrchr(dir, '\\');
+        if (sl) { *sl = 0; plat_mkdir(dir); fd = open(hp, flags | O_BINARY, 0644); }
+    }
     if (trace_imports || fd < 0) fprintf(stderr, "[CreateFileA \"%s\" -> %s %s]\n", name, hp, fd < 0 ? strerror(errno) : "ok");
     if (fd < 0) { set_errno_error(); return 0xffffffff; }
     u32 h = h_new(H_FILE); h_get(h)->fd = fd;

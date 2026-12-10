@@ -703,3 +703,13 @@ frame that happened at the end of whichever frame crossed it, up to a frame late
 into two steps there (a frame ending within 0.25 ms of it ends on it, the difference carried to the next frame), and
 during a step the counter is the 16 ms step it finishes in (end / 16 ms - 1; the original's step k ends at (k + 1) *
 16 ms). The step length is set per step (phys_post). Checked: every sample at exactly its time, at MAX and SYNC.
+
+## Paint Kit Export and Import (2026-12-10)
+
+Quick Race > Paint > Export writes the paint job to one fixed file, Config\paint\paint.tga (1.0 0x4b6800:
+"%spaint\paint.tga", TGA writer 0x4b9c70), and Import reads it back (0x4b6920, reader 0x4b9e10). The original says
+nothing when they work; only a failure shows a dialog (0x472f00: title, text), and a missing file is reported as
+"Must be 24-bit Targa file". Export failed outright when Config\paint did not exist. runtime/paintkit.c hooks both
+(1.1 0x4b6d40 / 0x4b6e60 / dialog 0x4734e0, 1.1c 0x4b7030 / 0x4b7150 / 0x473d60): during Export, CreateFileA
+creating a file makes its missing folder (shim_create_dirs), and when neither showed a dialog, a dialog with the
+file's path is shown.
