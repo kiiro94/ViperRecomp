@@ -713,3 +713,33 @@ nothing when they work; only a failure shows a dialog (0x472f00: title, text), a
 (1.1 0x4b6d40 / 0x4b6e60 / dialog 0x4734e0, 1.1c 0x4b7030 / 0x4b7150 / 0x473d60): during Export, CreateFileA
 creating a file makes its missing folder (shim_create_dirs), and when neither showed a dialog, a dialog with the
 file's path is shown.
+
+## Draw distance and level of detail (2026-12-10)
+
+0x45fbf0 (1.0; 1.1 0x45fac0, 1.1c 0x460650) reads options.cfg through the float reader 0x46ae70 (1.1 0x46b3d0,
+1.1c 0x46bdf0): draw_distance v gives the far plane 300 + 1700 v ([0x53c9bc]; 0x4488b0 projection and far culling,
+0x467af0), detail_level v the scenery LOD factor 2 - v ([0x53c9c4]; 0x467ae0 squares it, 0x467b10 compares distance^2
+* factor^2 with each LOD node's range) and a quality level 0-3 ([0x53c9c8]: > 0.75 is 0, the best). Opponent cars pick
+their model from a per-car distance table (car + 0x288) times [0x4d11d4] (1.0; 1.1 0x4d2174, 1.1c 0x4d3174), which only
+a developer key changes (0x40d650). runtime/lod.c hooks the reader. Every slider step below full is left as in the original; at the full slider
+(v >= 0.999, values above 1.0 count as full) the far plane is 4 x 2000 and both LOD factors are 1/4. The game's vertex
+fog follows the far plane. 0x467b10 draws a scenery node when its range [B, A) holds (d^2 + c) * F^2, F the factor and c
+a constant set by 0x467ad0 (c = 2^2 = 4, [0x4dd0cc]; 1.1 0x467590/[0x4ddfc8], 1.1c 0x468020/[0x4df6f0]). The nearest
+pieces (the road under the car) have B = c, so with F = 1/4 they were never drawn: c is divided by F^2 as well, which
+keeps the value at c near the camera. Only the setup's own reads are changed (return address inside 0x45fbf0): the
+Options menu reads the same keys through the same reader (0x47bbf0, 0x47cbc0, 0x47d9d0) and saves what it shows, so a
+first version that changed every read made detail_level creep towards 2 in options.cfg. runtime/rt.c had room for 16
+hooks and silently dropped the rest: the two new ones pushed out the Custom resolution's set_mode and the Options save
+hooks (the race ran at 512x384 in a corner of the window). It now holds 64 and stops with a message when full.
+Trees, lampposts and other billboards (type-4 nodes, queued by 0x467b10 and drawn by 0x467790; 1.1 0x467250, 1.1c
+0x467cd0) have their own range: distance^2 < 90000 (300 units, [0x4dd0d4]; 1.1 [0x4ddfd0], 1.1c [0x4df6f8]), set by
+0x467af0 (1.1 0x4675b0, 1.1c 0x468040) and independent of both sliders. At the full Draw Distance slider it is 1200
+units: on Dundas ~9-12 billboards per frame become ~120-140.
+A car's model levels (car + 0x288, 12 bytes each: distance, wheels' detail 0/1/-1, reflective-pass flag; 8 levels at
+10, 15, 20, 60, 80, 100, 200, 1000 for every car) are chosen by 0x463eb0 (1.1 0x464410, 1.1c 0x464f00, through the car's
+vtable) from distance x [0x4d11d4]. The reflective pass (specular 2: 0x44f7d0 redraws the model's meshes flagged
+reflective, +0x10, with the environment texture) only shows on the detailed models: forcing the flag on the farther
+levels draws the pass but finds no reflective meshes (counted: same number of env meshes per frame). So at the full
+Detail Level slider the cars' factor is 1/16 instead of 1/4: the detailed models, and the reflections, reach 320 units
+(on Dundas at the start all 8 cars keep their reflective mesh while they spread out; ~+1100 triangles per frame).
+Headless on Kenyon at 1280x800: ~2800 -> ~3800 triangles per frame, frame rate within noise.

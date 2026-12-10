@@ -353,6 +353,7 @@ void gfxopts_init(void) {
     { extern void input_init(void); input_init(); }
     { extern void mirror_init(void); mirror_init(); }
     { extern void paintkit_init(void); paintkit_init(); }
+    { extern void lod_init(void); lod_init(); }
     rt_hook(V->gfx_build, gfx_pre, gfx_post);
     rt_hook(V->mode_avail, avail_pre, avail_post);
     rt_hook(V->set_mode, setmode_pre, NULL);

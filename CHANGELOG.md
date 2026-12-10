@@ -5,6 +5,13 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+### Graphics
+- The full Detail Level and Draw Distance sliders now go 4 times beyond the original's maximum: scenery, trees and
+  opponent cars switch to simpler models, and disappear, 4 times farther away, and trees and lampposts appear 4
+  times farther away, so much less pops in. Opponent cars keep their detailed model, and with it their reflective paint, up to 320 units
+  instead of 20. Every lower slider
+  step is unchanged. It costs about a third more triangles.
+
 ### Paint Kit
 - Export and Import now confirm with a message showing the file: `Config\paint\paint.tga`. The original game gave
   no feedback when they worked, so they looked like they did nothing.

@@ -34,10 +34,10 @@ __attribute__((weak)) void import_dispatch(unsigned idx) { fprintf(stderr, "impo
 #endif
 
 /* hooks: host code run before/after a guest function reached through dispatch() (indirect calls, vtables) */
-#define MAXHOOK 16
+#define MAXHOOK 64
 static struct { u32 a; void (*pre)(void); void (*post)(void); } hooks[MAXHOOK]; static int nhooks;
 int rt_hook_skip;                     /* set by a pre hook: skip the original (a plain `ret`, the caller pops the args) */
-void rt_hook(u32 a, void (*pre)(void), void (*post)(void)) { if (nhooks >= MAXHOOK) fprintf(stderr, "[rt] too many hooks (0x%x)\n", a); if (nhooks < MAXHOOK) { hooks[nhooks].a = a; hooks[nhooks].pre = pre; hooks[nhooks++].post = post; } }
+void rt_hook(u32 a, void (*pre)(void), void (*post)(void)) { if (nhooks >= MAXHOOK) { fprintf(stderr, "[rt] too many hooks (0x%x): raise MAXHOOK\n", a); abort(); } { hooks[nhooks].a = a; hooks[nhooks].pre = pre; hooks[nhooks++].post = post; } }
 void dispatch(u32 t) {
     for (int i = 0; i < nhooks; i++) if (hooks[i].a == t) {
         u32 h = hooks[i].a; void (*post)(void) = hooks[i].post;
