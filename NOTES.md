@@ -664,3 +664,42 @@
     was carved up by small allocations under first-fit);
   - CloseHandle frees events (one leaked per race, 63 at most).
   20 start/End Race cycles on each version: no crash, heap flat at 25-30 MB (community 57-89 MB).
+
+## Ghost car and the race clock at SYNC/MAX (2026-12-10)
+
+The ghost car (Time Trial, Ghost NORM/BEST) is not recorded separately: at the end of a lap 0x4274e0 copies the
+player car's frames out of the replay ring (one frame every 6 steps, 0x426670 = counter / 6 mod frames) into the
+ghost, 60 bytes a sample (.gcf: 460-byte header, sample count at 0x1c8, position at +6, velocity at +0x12). The
+ghost car (vtable 0x4c7998) plays it back in 0x427c90 by the step counter [0x508774]: sample (counter - lap start) /
+6, interpolated by (counter % 6) / 6 through the replay code 0x432420. So the ghost runs on the race clock.
+
+With per-frame physics the race clock fell behind the cars: 0x422740 counts the 16 ms steps due by its own clock,
+but returns at most 2 and resyncs (drops the rest) after a frame longer than ~32 ms, while the variable steps
+simulate the whole frame (up to 64 ms). Every stutter put the physics ahead of the counter: in a headless run the
+counter ran at 50 steps a second instead of 62.5, and the ghost fell 55 units behind where it is at 62. The counter
+now advances by the physics time (camera.c, vs_acc), within one step of it; 0x422740's count is not used at
+SYNC/MAX. Checked with a Hastings Time Trial ghost: the distance between ghost and car now follows the 62 run.
+Recordings made at SYNC/MAX before the fix have their samples up to ~7% unevenly spaced in time (stored velocity vs
+movement 0.955-1.067 instead of 1.000); they play back slightly unevenly but stay on their path.
+
+The lap time in ticks had a second problem: the lap function (1.0 0x43d110) converts the lap's seconds (counter *
+0.016) to ticks with the 62.5 at 0x4c84b0, which was in the per-frame physics' list of step constants and so was the
+frame rate during the step in which the lap ended. Laps counted 1.4-3x too many ticks: 0x40e6e0 keeps a lap as the
+ghost only if it has fewer ticks than the kept one (so only the first lap was kept) and cuts it from the replay at
+counter - ticks (before the lap: the standing start or a previous race). That constant is only used there and is out
+of the list now (also 1.1 0x4c94d8, 1.1c 0x4c9830). Ghost files saved at SYNC/MAX before this (one has 19167 ticks,
+the 2400-sample maximum) hold the wrong stretch and are best deleted.
+
+The ghost also stuttered at SYNC/MAX: its pose follows the counter, which moves in whole 16 ms steps, so it stood
+still on most frames (81% in a headless run at ~600 fps) and jumped on the others. camera.c hooks the blend call
+(1.0 0x427b10, 1.1 0x427d10, 1.1c 0x427db0: this = ghost, current sample, next sample, blend) and moves the blend to
+the physics time at the end of the frame (counter + the part of a step not yet counted): now it moves every frame,
+at the same average speed.
+
+Recording at SYNC/MAX was also uneven: the replay (and the ghost cut from it) records the cars when the counter
+reaches a multiple of 6, which in the original is the state after step 6j, at (6j + 1) * 16 ms. With one step per
+frame that happened at the end of whichever frame crossed it, up to a frame late, so the stored samples were up to
+~10% off their 96 ms spacing and the ghost surged and sagged. steps_post now splits a frame that contains such a time
+into two steps there (a frame ending within 0.25 ms of it ends on it, the difference carried to the next frame), and
+during a step the counter is the 16 ms step it finishes in (end / 16 ms - 1; the original's step k ends at (k + 1) *
+16 ms). The step length is set per step (phys_post). Checked: every sample at exactly its time, at MAX and SYNC.

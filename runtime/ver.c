@@ -16,9 +16,13 @@ extern const struct gen_ent v11_gen_tab[]; extern const unsigned v11_gen_tab_n;
 extern const struct gen_ent v11c_gen_tab[]; extern const unsigned v11c_gen_tab_n;
 #endif
 
+/* The physics' step constants (camera.c: set to the frame's step length during variable steps). Not the 62.5 in the
+ * lap function (1.0 0x4c84b0 in 0x43d110, 1.1 0x4c94d8, 1.1c 0x4c9830): it turns the lap time into 16 ms ticks for the
+ * ghost car and the times; set to the frame rate it made laps count 1.4-3x too many ticks (no best lap saved after the
+ * first, the ghost cut from the wrong part of the replay). */
 static const struct dtconst dtc10[] = {
     {0x4c7c20, 1}, {0x4c7da0, 1}, {0x4c85c4, 1}, {0x4c864c, 1}, {0x4c8994, 1},                    /* 0.016 */
-    {0x4c84b0, -1}, {0x4c85c0, -1}, {0x4c8650, -1}, {0x4c8934, -1}, {0x4c8948, -1},              /* 62.5 = 1 / dt */
+    {0x4c85c0, -1}, {0x4c8650, -1}, {0x4c8934, -1}, {0x4c8948, -1},              /* 62.5 = 1 / dt */
     {0x4c88dc, 0.5f},                                                                            /* 0.008 */
     {0x4c7a20, -0.5f},                                                                           /* 31.25 = 1 / (2 dt) */
     {0x4c865c, 8},                       /* 0.128: clutch travel per step while shifting (gearbox 0x43fae0) */
@@ -26,7 +30,7 @@ static const struct dtconst dtc10[] = {
 };
 static const struct dtconst dtc11c[] = {
     {0x4c8f88, 1}, {0x4c9108, 1}, {0x4c9580, 1}, {0x4c9944, 1}, {0x4c99cc, 1}, {0x4c9d14, 1},     /* 0.016 */
-    {0x4c9830, -1}, {0x4c9940, -1}, {0x4c99d0, -1}, {0x4c9cb4, -1}, {0x4c9cc8, -1},              /* 62.5 = 1 / dt */
+    {0x4c9940, -1}, {0x4c99d0, -1}, {0x4c9cb4, -1}, {0x4c9cc8, -1},              /* 62.5 = 1 / dt */
     {0x4c9c5c, 0.5f},                                                                            /* 0.008 */
     {0x4c8d64, -0.5f},                                                                           /* 31.25 = 1 / (2 dt) */
     {0x4c99dc, 8},                       /* 0.128: clutch travel per step while shifting (gearbox 0x43ffc0) */
@@ -35,7 +39,7 @@ static const struct dtconst dtc11c[] = {
 
 static const struct dtconst dtc11[] = {
     {0x4c8c30, 1}, {0x4c8db0, 1}, {0x4c9228, 1}, {0x4c95ec, 1}, {0x4c9674, 1}, {0x4c99bc, 1},     /* 0.016 */
-    {0x4c94d8, -1}, {0x4c95e8, -1}, {0x4c9678, -1}, {0x4c995c, -1}, {0x4c9970, -1},              /* 62.5 = 1 / dt */
+    {0x4c95e8, -1}, {0x4c9678, -1}, {0x4c995c, -1}, {0x4c9970, -1},              /* 62.5 = 1 / dt */
     {0x4c9904, 0.5f},                                                                            /* 0.008 */
     {0x4c8a30, -0.5f},                                                                           /* 31.25 = 1 / (2 dt) */
     {0x4c9684, 8},                       /* 0.128: clutch travel per step while shifting (gearbox 0x43fe20) */

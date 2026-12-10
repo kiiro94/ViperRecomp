@@ -16,8 +16,8 @@
  * Variable steps (the default at SYNC/MAX, normal racing only; VIPER_VARSTEP=0 turns them off): one physics step per frame, as long
  * as the frame's real time (split into steps of at most 16 ms). The physics' step constants (0.016, 62.5, 0.008,
  * 31.25, in the physics functions only) are set to that length for the steps and put back afterwards. The step
- * counter still advances on the 16 ms grid (0x422740's own count), so the race clock, lap times and replay
- * recording keep their timing. The camera controller runs on its own regular 16 ms clock (not the grid: the grid
+ * counter still advances in 16 ms steps, counted from the time the physics ran (not 0x422740's count, which drops
+ * time after a stall), so the race clock, lap times, replay recording and ghost car stay in step with the cars. The camera controller runs on its own regular 16 ms clock (not the grid: the grid
  * steps are seen at irregular tick times, and blending on them jitters), and between its steps the camera is
  * interpolated relative to the followed car (or in world space for trackside views). */
 #include "rt.h"
@@ -55,6 +55,11 @@ static int vs_on;                                   /* this tick runs variable s
 static u32 vs_base;                                 /* counter before the tick */
 static int vs_grid, vs_n, vs_i;                     /* grid steps due, variable steps run, index */
 static u64 vs_last;                                 /* real time of the last variable step */
+static u64 vs_acc;                                  /* physics time not yet counted in 16 ms steps */
+static s64 vs_carry;                                /* physics time owed to real time (a frame ended on a sample) */
+static u64 vs_p1;                                   /* physics time at the end of this tick (ns, counter * 16 ms scale) */
+static u64 st_end[16], st_len[16];                  /* this tick's variable steps: end time and length */
+#define CUT_NS    (MIN_NS / 2)                      /* a frame ending this close to a sample time ends on it */
 static u64 cam_acc, cam_last;                       /* variable steps: the camera's own regular 16 ms clock */
 static int cam_ran;
 
@@ -92,20 +97,55 @@ static void steps_post(void) {
     vs_on = 0;
     if (!camera_varstep() || !realtime()) { vs_last = 0; return; }
     u64 t = SDL_GetTicksNS();
-    if (!vs_last || t - vs_last > 8 * TICK_NS) vs_last = t - (steps > 0 ? TICK_NS : 0);   /* start, or a stall */
+    if (!vs_last || t - vs_last > 8 * TICK_NS) { vs_last = t - (steps > 0 ? TICK_NS : 0); vs_acc = 0; vs_carry = 0; }   /* start, or a stall */
     u64 d = t - vs_last;
-    int n = 0;
-    if (d >= MIN_NS) { n = (int)((d + TICK_NS - 1) / TICK_NS); if (n > 4) { n = 4; d = 4 * TICK_NS; } vs_last = t; }
-    vs_on = 1; vs_base = R32(COUNTER); vs_grid = steps; vs_n = n; vs_i = 0;
+    int n = 0, g = 0;
+    u32 c0 = R32(COUNTER);
+    u64 p0 = (u64)c0 * TICK_NS + vs_acc, p1 = p0;
+    if (d >= MIN_NS) {
+        if (d > 4 * TICK_NS) d = 4 * TICK_NS;
+        vs_last = t;
+        /* The replay (and the ghost cut from it) takes a sample when the counter reaches a multiple of 6: in the
+         * original that is the state after the step 6j, at (6j + 1) * 16 ms exactly. A frame that contains such a
+         * time is split there into two steps, so the sample is taken at that time (not at the end of whichever
+         * frame crosses it: up to a frame late, which made the ghost surge and sag). A frame ending within CUT_NS
+         * of it ends on it, the difference carried to the next frame (no tiny steps). */
+        s64 tgt = (s64)(p0 + d) + vs_carry;
+        if (tgt < (s64)(p0 + CUT_NS)) tgt = (s64)(p0 + CUT_NS);
+        u64 cut = TICK_NS;
+        if (p0 >= TICK_NS) cut = ((p0 - TICK_NS) / (6 * TICK_NS) + 1) * 6 * TICK_NS + TICK_NS;   /* next sample time after p0 */
+        p1 = (u64)tgt;
+        if (cut + CUT_NS >= p1 && cut <= p1 + CUT_NS) p1 = cut;
+        vs_carry = tgt - (s64)p1;
+        u64 seg[2][2]; int ns = 0;
+        if (cut > p0 + CUT_NS && cut < p1) { seg[ns][0] = p0; seg[ns++][1] = cut; seg[ns][0] = cut; seg[ns++][1] = p1; }
+        else { seg[ns][0] = p0; seg[ns++][1] = p1; }
+        for (int k = 0; k < ns; k++) {                      /* each part in steps of at most 16 ms */
+            u64 a = seg[k][0], b = seg[k][1]; int m = (int)((b - a + TICK_NS - 1) / TICK_NS); if (m < 1) m = 1;
+            for (int i = 1; i <= m && n < 16; i++) { u64 e = a + (b - a) * (u64)i / (u64)m; st_end[n] = e; st_len[n] = e - (n ? st_end[n - 1] : p0); n++; }
+        }
+        u64 cn = p1 / TICK_NS; g = (int)(cn - c0); vs_acc = p1 - cn * TICK_NS;
+    }
+    /* the counter (race clock, lap times, replay and ghost position) advances by the time the physics ran, not by
+     * 0x422740's count: that one runs at most 2 steps after a stall and drops the rest, while the physics catches up
+     * on up to 4 steps' time, so the race clock fell behind the cars (ghost slow, lap times short) */
+    vs_on = 1; vs_base = c0; vs_grid = g; vs_n = n; vs_i = 0; vs_p1 = p1;
     { static int told; if (!told) { told = 1; fprintf(stderr, "[camera] physics: one step per frame\n"); } }
-    if (n) set_dt((float)(d / n) * 1e-9f);
+    if (n) set_dt((float)st_len[0] * 1e-9f);
     eax = (u32)n;
 }
 /* each variable step sees the counter where the grid is during it (replay recording only writes when it changes) */
+/* during a step the counter is the 16 ms step it finishes in (as in the original, where step k runs with counter k
+ * and ends at (k + 1) * 16 ms); after the step the next step's length is set, before its input and AI run */
 static void phys_pre(void) {
-    if (!vs_on) return;
-    W32(COUNTER, vs_base + (u32)(vs_grid * vs_i / (vs_n ? vs_n : 1)));
+    if (!vs_on || vs_i >= vs_n) return;
+    u64 e = st_end[vs_i];
+    W32(COUNTER, e >= TICK_NS ? (u32)(e / TICK_NS) - 1 : 0u);
+}
+static void phys_post(void) {
+    if (!vs_on || vs_i >= vs_n) return;
     vs_i++;
+    if (vs_i < vs_n) set_dt((float)st_len[vs_i] * 1e-9f);
 }
 
 /* ---- camera ---- */
@@ -244,11 +284,36 @@ static void sound_pre(void) {
 /* a race is running: its camera controller was called within the last 200 ms (sdl.c: FPS counter) */
 int camera_racing(void) { return last_call && SDL_GetTicksNS() - last_call < 200000000ull; }
 
+/* ---- ghost car ----
+ * The ghost car (Time Trial) is played back by the race clock: 0x427c90 takes the sample (counter - lap start) / 6
+ * and 0x427630 blends it with the next by (counter % 6) / 6 through 0x427b10 (this = ghost, current sample, next
+ * sample, blend). The counter moves in whole 16 ms steps, so with variable steps the ghost moved only on the frames
+ * where a step completed and stood still in between, while the cars move every frame: it stuttered. Here the blend
+ * is moved to the physics time at the end of the frame (the counter plus the part of a step not yet counted). */
+static u32 ghost_fn(void) {
+    switch (V->stamp) { case 0x362dfdc2u: return 0x427b10u; case 0x36acae44u: return 0x427d10u; case 0x40e074adu: return 0x427db0u; }
+    return 0;
+}
+static void ghost_pre(void) {
+    if (!vs_on) return;
+    u32 data = R32(ecx + 0xef4); int cnt = (int)R32(ecx + 0xef8);   /* the ghost's samples (60 bytes) and their count */
+    u32 a = R32(esp + 4); float t = *(float *)(G + esp + 12);
+    if (!data || cnt < 2 || a < data || (a - data) % 60) return;
+    double end = (double)vs_p1 / TICK_NS - 1.0;          /* the counter the original would have at this frame's end */
+    double ahead = end - (double)R32(COUNTER);
+    if (ahead <= 0 || ahead > 8) return;
+    double f = 6.0 * ((a - data) / 60) + 6.0 * t + ahead;                  /* steps into the ghost's lap */
+    int s = (int)(f / 6.0);
+    if (s >= cnt - 1) { s = cnt - 2; t = 1.0f; } else t = (float)((f - 6.0 * s) / 6.0);
+    W32(esp + 4, data + 60u * (u32)s); W32(esp + 8, data + 60u * (u32)(s + 1)); *(float *)(G + esp + 12) = t;
+}
+
 void camera_init(void) {
+    if (ghost_fn()) rt_hook(ghost_fn(), ghost_pre, NULL);
     rt_hook(SOUND_FN, sound_pre, NULL);
     rt_hook(INPUT_FN, input_pre, NULL);
     rt_hook(POLL_FN, poll_pre, NULL);
     rt_hook(STEPS_FN, steps_pre, steps_post);
-    rt_hook(PHYS_FN, phys_pre, NULL);
+    rt_hook(PHYS_FN, phys_pre, phys_post);
     rt_hook(CAM_FN, cam_pre, cam_post);
 }

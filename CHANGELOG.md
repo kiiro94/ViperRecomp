@@ -5,6 +5,19 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+### Fixes
+- Ghost car at SYNC/MAX frame rates: the race clock fell behind the cars after every stutter, so the ghost (and the
+  lap timer and replays) ran slower than your car. The race clock now advances by exactly the time the physics ran.
+  Lap times set at SYNC/MAX in earlier versions could be too short.
+- Ghost car at SYNC/MAX: after the first lap, faster laps were no longer kept as the ghost, and the ghost could be
+  cut from the wrong part of the replay (the car jumping or flying). The lap time was converted to the game's 16 ms
+  ticks with the frame rate instead of 62.5.
+- Ghost car at SYNC/MAX: it no longer stutters. It moved only in the game's 16 ms steps, while the cars move every
+  frame.
+- Ghost car and replays at SYNC/MAX: no more gentle surging back and forth. Their positions were recorded up to a
+  frame early or late; now they are recorded at exactly the same moments as at 62. Ghosts recorded before this keep
+  the unevenness until you beat them.
+
 ## [0.1.0] - 2026-12-10
 
 ### Fixes
