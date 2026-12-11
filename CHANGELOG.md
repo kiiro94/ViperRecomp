@@ -5,6 +5,12 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+### Options
+- New *Game* tab in Options, on the upper row next to Hacks, with *Spoilers in Quick Race* (ON by default; OFF is
+  the original). With ON every car in a Quick Race, the ghost included, has the rear spoiler, in all three versions;
+  with OFF none has. Career races and testing still show it only once the upgrade is bought. Saved in
+  `Config/recomp.cfg`.
+
 ## [0.1.1] - 2026-12-11
 
 ### Graphics

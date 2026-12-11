@@ -61,6 +61,8 @@ Playing
 - Fullscreen: Options > Graphics > Fullscreen, or Alt+Enter at any time. Borderless (the whole monitor at the
   desktop's resolution). In fullscreen the game always renders at your monitor's resolution; Screen Resolution and
   the Custom size only apply in a window.
+- Spoilers in Quick Race (Options > Game, the tab next to Hacks): ON (the default) puts the rear spoiler on every car in a
+  Quick Race, OFF (as in the original) on none. In a career a car has it only once the upgrade is bought.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
   Throttle and brake can be bound to the two triggers (click the field, press the trigger); they work independently,
   so you can brake and accelerate at the same time. The right stick can only be bound in the 1.1 community build

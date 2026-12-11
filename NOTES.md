@@ -743,3 +743,31 @@ levels draws the pass but finds no reflective meshes (counted: same number of en
 Detail Level slider the cars' factor is 1/16 instead of 1/4: the detailed models, and the reflections, reach 320 units
 (on Dundas at the start all 8 cars keep their reflective mesh while they spread out; ~+1100 triangles per frame).
 Headless on Kenyon at 1280x800: ~2800 -> ~3800 triangles per frame, frame rate within noise.
+
+## Options > Game tab, spoilers in Quick Race (2026-12-11)
+
+The Options dialog (1.0 0x47b4e0; 1.1 0x47bac0, 1.1c 0x47bf00) is one array of 56-byte control records passed to the
+dialog runner (1.0 0x472b30 / 0x473110 / 0x473990; its argument is {title, background "main_t.stp", -2, records, 0}).
+The factory 0x472130 (jump table 0x472ac8 on type - 1) makes the controls. Tabs are built from two record kinds:
+type 1 begins (+4 = 0) or ends (+4 = 1) a group. Begin writes the dialog's next group bit (1, 2, 4, ... in record
+order, field +0x44c of the dialog) to *(+0x20), and every control made until the end carries that bit (+0x224). A tab
+is a radio (type 0xc, ctor 0x476050) with +0x10 = -1, which makes its value (+0x1c) a pointer read when the radio is
+made. Its value is the group's bit, its variable (+0x20) the dialog's tab variable, saved as options_menu. The radio's
+update (0x4760f0) shows the group (0x472d20) whose bit the variable holds and hides it (0x472cf0) otherwise. The
+original groups each hold one page control (type 0x17, +0x20 the page object); the Hacks tab's radio is itself in a
+group (0x560bb4) that 0x4800f0 hides when hacks are off. Tab row: lower y 0x58 at x 0x21, 0xad, 0x139, 0x1c5; Hacks
+on the upper row, y 0x46, x 0x17f (half a tab across).
+runtime/gameopts.c hooks the runner (lift.py hooked; only the call that returns into the Options dialog) and copies
+the array with a group of plain controls added (title, style 0xb like Driving Aids' at 0x28,0x82; label; OFF/ON
+cycler at 0x104,0x98) plus a GAME tab at x 0xf3 on the upper row. Group and tab go before the first lower-row tab, so
+the lower row is still drawn over the upper one, as with Hacks. Our group gets the next bit after the game's own.
+The spoiler: the race car constructor (1.0 0x463920; 1.1 0x463e80, 1.1c 0x464970; also reached from the ghost's
+0x466840) passes "load spoiler" as the third argument of the model loader (1.0 0x465e20; 1.1 0x466380, 1.1c
+0x466e70), the only code that loads %ss.mod. It is set for 'RACA' (AI) when [WorldGameOptions + 0x20] >= 4, and for
+'RACP' (player) when that is >= 3 and the setup's +0x188 is below -0.6. WorldGameOptions is 0x53b17c (1.1 0x53c544,
+1.1c 0x53eb44, accessor 0x45c2c0); +0x10 is the race type (Sprint, Short, Long, Enduro = 0..3; Amateur, Club, Pro,
+GT = 4..7 are the career's). Seen: Quick Race type 1 (level 2 in 1.0/1.1, 0 in 1.1c); career event and career
+Testing type 4, level 3. The loader's argument becomes the setting when the type is below 4. VIPER_GAMEOPTS_DEBUG=1
+logs each car's decision. Checked in all three versions: the tab, the save, Quick Race ON/OFF (screenshots), and a
+career race in 1.0 and 1.1c (the 1.1 test folder has no career).
+Default changed to ON (the user: more coherent with the tuned cars of Quick Race); until chosen in the menu nothing is written to recomp.cfg.

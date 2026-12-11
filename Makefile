@@ -16,7 +16,7 @@ GAMES   ?= "Viper Racing" "viper_racing_1.1" "viper_racing_1.1_community_1.2.5"
 B       := build
 CFLAGS  := $(OPT) -w -I$(B) -g
 RTOPT   ?= -O2
-RT      := plat.c rt.c ver.c shim.c gfxopts.c camera.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c mirror.c paintkit.c lod.c com.c sdl.c threads.c main.c
+RT      := plat.c rt.c ver.c shim.c gfxopts.c camera.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c mirror.c paintkit.c lod.c gameopts.c com.c sdl.c threads.c main.c
 
 # the translations generated so far (build/v10, build/v11), each built in (-DHAVE_v10 ...)
 VDIRS   := $(patsubst %/gen_tab.c,%,$(wildcard $(B)/v*/gen_tab.c))

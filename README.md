@@ -251,6 +251,13 @@ the original game does not read (the Screen Resolution choice itself stays in th
   resolution (e.g. 3440x1440 on an ultrawide, widescreen included) with the GPU renderer; Screen Resolution and the
   Custom size are the windowed settings and only apply in a window.
 
+It also adds a *Game* tab to Options (on the upper row, next to Hacks), saved in the same file:
+
+- *Spoilers in Quick Race*: ON (default) / OFF (as in the original). With ON every car in a Quick Race has the rear
+  spoiler; with OFF none has. Career races and testing are unaffected: a car there has the spoiler only as the game
+  decides (once the upgrade is bought). Applies to all three versions; the community 1.1's own patch that put the
+  spoiler on every car is undone.
+
 ## Options (environment variables)
 
 | Variable | Effect |
@@ -309,6 +316,7 @@ These run on Linux.
 | `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, renderers, audio, input, SDL front end |
 | `runtime/gpu.c`, `runtime/shaders/` | Vulkan renderer (SDL3 GPU API) and its shaders |
 | `runtime/gfxopts.c` | the settings the recompilation adds to Options > Graphics, and `recomp.cfg` |
+| `runtime/gameopts.c` | the Options > Game tab and its settings (spoilers in Quick Race) |
 | `runtime/camera.c` | frame-rate handling: per-frame physics, camera, input and sound timing at SYNC/MAX |
 | `runtime/plat.c` | the only Linux/Windows-specific code: guest memory reservation, fibers/ucontext, paths, timing |
 | `tests/` | differential tests |

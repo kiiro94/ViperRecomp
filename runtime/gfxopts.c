@@ -85,6 +85,7 @@ static void cfg_load(void) {
         if (sscanf(line, "framerate %15s", w) == 1) for (int i = 0; i < 3; i++) if (!strcmp(w, fps_names[i])) fps_mode = fps_saved = i;
         if (sscanf(line, "fps_counter %15s", w) == 1) fpsc = fpsc_saved = !strcmp(w, "on");
         if (sscanf(line, "custom %15s", w) == 1) custom_chosen = parse_size(w, &custom_w, &custom_h);
+        { extern int gameopts_cfg_line(const char *); gameopts_cfg_line(line); }
     }
     fclose(f);
 }
@@ -98,6 +99,7 @@ static void cfg_save(void) {
     if (fps_saved >= 0) fprintf(f, "framerate %s\n", fps_names[fps_saved]);   /* only once chosen in the menu */
     if (fpsc_saved >= 0) fprintf(f, "fps_counter %s\n", fpsc_saved ? "on" : "off");
     if (custom_chosen) fprintf(f, "custom %dx%d\n", custom_w, custom_h);
+    { extern void gameopts_cfg_write(FILE *); gameopts_cfg_write(f); }
     fclose(f);
 }
 
@@ -281,6 +283,7 @@ static void msaa_apply(void) { msaa_shown = msaa_effective(); msaa_want = msaa_v
 void gfxopts_poll(void) {
     if (!g_var) return;
     poll_page();
+    { extern int gameopts_poll(void); if (gameopts_poll()) cfg_save(); }
     u32 v = R32(g_var);
     if (v < 4 && (int)v != msaa_shown) {         /* only a change made in the menu is saved */
         msaa_index = v; msaa_override = -1; msaa_apply();
@@ -354,6 +357,7 @@ void gfxopts_init(void) {
     { extern void mirror_init(void); mirror_init(); }
     { extern void paintkit_init(void); paintkit_init(); }
     { extern void lod_init(void); lod_init(); }
+    { extern void gameopts_init(void); gameopts_init(); }
     rt_hook(V->gfx_build, gfx_pre, gfx_post);
     rt_hook(V->mode_avail, avail_pre, avail_post);
     rt_hook(V->set_mode, setmode_pre, NULL);
