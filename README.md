@@ -261,8 +261,11 @@ It also adds a *Game* tab to Options (on the upper row, next to Hacks), saved in
   the end of each lap, most visibly on fast finishes such as Bemidji: it races to a target lap time set by AI Skill,
   and any lead over its schedule is cut back in the time left in the lap, so a small lead throttles it down hard in
   the last seconds. With ON the lead is shed evenly over a longer stretch and what is left at the line carries into
-  the next lap, so the AI drives through the line but still keeps to its difficulty's lap times. Every race, career
-  included, in all three versions.
+  the next lap, so the AI drives through the line but still keeps to its difficulty's lap times. It also tames the
+  AI's swerve away from a car alongside: in the original it keeps steering away for as long as the other car is
+  there, often into the wall or the grass, so pulling alongside an opponent wins the race; with ON it is a small,
+  short move that never takes the car near the edge of the road. Every race, career included, in all three
+  versions.
 
 ## Options (environment variables)
 

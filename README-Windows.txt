@@ -64,7 +64,8 @@ Playing
 - Spoilers in Quick Race (Options > Game, the tab next to Hacks): ON (the default) puts the rear spoiler on every car in a
   Quick Race, OFF (as in the original) on none. In a career a car has it only once the upgrade is bought.
 - New AI behaviour (Options > Game): ON (the default) stops the AI cars lifting off before the finish line at the end
-  of each lap, while they keep the lap times of their AI Skill. OFF is the original.
+  of each lap, while they keep the lap times of their AI Skill, and no longer swerve into the wall or the grass when
+  you pull alongside them. OFF is the original.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
   Throttle and brake can be bound to the two triggers (click the field, press the trigger); they work independently,
   so you can brake and accelerate at the same time. The right stick can only be bound in the 1.1 community build

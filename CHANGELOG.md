@@ -15,6 +15,9 @@ noticeable changes and a patch version only fixes bugs.
 - *New AI behaviour* in Options > Game (ON by default; OFF is the original): the AI cars no longer lift off before
   the finish line at the end of each lap. They are still paced to the same lap times for each AI Skill, so the
   difficulty is unchanged. All three versions, Quick Race and career.
+- *New AI behaviour* also tames the AI's swerve away from a car alongside, which in the original grew for as long as
+  the other car was there and sent the AI into the wall or the grass. It is now a small move (at most a fifth of the
+  original's largest), and never toward the edge of the road.
 
 ## [0.1.1] - 2026-12-11
 

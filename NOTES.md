@@ -807,3 +807,23 @@ Easy original +0.3..+2.2 s, ON -1.4..-0.3 s; on Easy the cap is ~0.92 all lap in
 no spike at Bemidji's line. Without the carry-over ON was 2.5-3.6 s a lap faster on Easy. Dundas has a real corner
 just before the line (the path's speed 60 -> 41 m/s); Bemidji does not. VIPER_AI_DEBUG=1 logs each call (and dumps
 the driver records, 1.0), VIPER_AI_PATH=1 with it dumps the path's points.
+
+## New AI behaviour: the dodge from a car alongside (2026-12-11)
+
+Labels table 0x4d5268 (pointers, used by the AI's debug state 0x429020): laptime slowdown, meccaZERO, fouroff, begin,
+bump, freeze, aftershock, hiatus, enter_hot, MPH, cold_apex, check_brake, water_cut, offground_cut, panic_brake,
+VerySlow, CONTACT, lat would, latslam r, latslam l, squeezebrake, lonslam, edgebrake, CONTACT-FLIP.
+Proximity (1.0 0x42adb0 / 1.1 0x42afc0 / 1.1c 0x42b290, identical) checks a nearby car (pair record, car ids at
++0/+2; 0x41b050 tells the human player) and through 0x42b320 / 0x42b530 / 0x42b800 records the threat: [+0xef4] = 1,
+[+0xedc] lateral offset, [+0xee0] lateral closing speed, [+0xee4] longitudinal offset, [+0xee8], [+0xeec]; [+0xef5]
+when it is on both sides ("squeeze"). The dodge, 1.0 0x42b570 / 1.1 0x42b780 / 1.1c 0x42ba50 (thiscall, float
+*throttle, float *steer, ret 8; called from the steering 0x42b7b0): squeeze: throttle <= 0.8, bias x 0.96; near the
+edge and moving out ([+0xf18] lateral position, [+0xf14] half width, within 1.62): "edgebrake", throttle 0.6, bias
+x 0.97; threat beside and closing: "latslam", bias [+0xef0] += -/+0.0029 x k, k = 0.5 + 0.735 (|closing| - 0.95)
+clamped 0.5..4, no limit; near but not closing: "lat would", the bias held; no threat: bias x 0.992. The bias is
+added to the steering. Positive bias moves the car toward positive [+0xf18] (66 of 66 samples).
+Measured (1.0, Easy, lap 1, AI against AI): bias above 0.1 in 39 % of the logged samples, up to 0.58-0.69; on Hard
+at Bemidji no threat at all in 7000 frames (single file), in all three versions.
+runtime/ai.c ON: growth x 0.35, held bias x 0.98 instead, |bias| <= 0.12, scaled down to 0 within 3 m of the edge
+it moves toward; the steering corrected by the difference. Same race ON: max 0.12, above 0.1 in 13 %.
+VIPER_AI_DODGE=1 logs the calls with a threat or a bias (=2 also every 256th call).
