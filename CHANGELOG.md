@@ -5,6 +5,8 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Options
 - New *Game* tab in Options, on the upper row next to Hacks, with *Spoilers in Quick Race* (ON by default; OFF is
   the original). With ON every car in a Quick Race, the ghost included, has the rear spoiler, in all three versions;
@@ -77,7 +79,8 @@ First version.
   camera view; tachometer in the corner of widescreen views.
 - Fixes for money and date formatting (career funds and prices).
 
-[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/kiiro94/ViperRecomp/releases/tag/v0.0.1
