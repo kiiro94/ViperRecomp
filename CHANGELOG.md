@@ -11,6 +11,11 @@ noticeable changes and a patch version only fixes bugs.
   with OFF none has. Career races and testing still show it only once the upgrade is bought. Saved in
   `Config/recomp.cfg`.
 
+### AI
+- *New AI behaviour* in Options > Game (ON by default; OFF is the original): the AI cars no longer lift off before
+  the finish line at the end of each lap. They are still paced to the same lap times for each AI Skill, so the
+  difficulty is unchanged. All three versions, Quick Race and career.
+
 ## [0.1.1] - 2026-12-11
 
 ### Graphics

@@ -771,3 +771,39 @@ Testing type 4, level 3. The loader's argument becomes the setting when the type
 logs each car's decision. Checked in all three versions: the tab, the save, Quick Race ON/OFF (screenshots), and a
 career race in 1.0 and 1.1c (the 1.1 test folder has no career).
 Default changed to ON (the user: more coherent with the tuned cars of Quick Race); until chosen in the menu nothing is written to recomp.cfg.
+
+## New AI behaviour: the AI's lift before the finish line (2026-12-11)
+
+Pacing (1.0 0x429240, 1.1 0x429440, 1.1c 0x429720; called from the AI update 0x42a200 every 16th step when
+`([+0xf40] & 0xf) == 0`; same field offsets in all three): when faster than 22.22 m/s, [+0xf30] == 0 and lap
+[+0xf34] != 0,
+- A = lap clock (*[+0x1038]) - expected time at the position (path point times +0x38, interpolated by 0x428370) x
+  [+0x1030] (target / the path's own lap time [+0x1044]); stored in [+0x1034];
+- B = target lap time [+0x1024] - lap clock;
+- s = clamp(5 (-A/B - (A - previous A)), 0, 1) in [+0x1020]; 0 when B < 0 or within 3 points of either end;
+- throttle cap [+0x103c] = 1 - 0.4 s (0.6 when s > 1), applied in 0x428b40: throttle = min(cap, throttle x
+  driver +0x1c). Labels in 0x42a200: s in [0.05, 0.5) "laptime slowdown", >= 0.5 "VerySlow".
+A lead (A < 0) is divided by the time left to the target, so as B falls to 0 near the line the same lead caps the
+throttle harder: the lift before the line. Lap target (0x429de0, on lap change): [+0x1040] = track data +0x10 on lap
+0, then 0; plus a random +/- [+0x102c]; [+0x1024] = that + [+0x1028].
+
+AI Skill: [0x4f0b30] picks one of 8 driver sets (0 Easy, 1 Normal, 2 Hard, 3-7 career); a car's driver is
+[0x503d40 + 4 car] % 7, its record [0x4d4008] vtable[1](set, driver). Record: +0x98 + 24 x track index (track =
+[0x53a430] + 8 x reversed) the target lap time ([+0x1028]; <= 0: the path's own), +0xa4 its variation, +0xa0 into
+[+0xf50], +0x1c a throttle factor (2.4-2.5), +0x2c (> 100) and +0x30 (> 1) change the car setup in career sets only
+(0x41a2a0: setup +8, and x setup +0x150/+0x154), +0x24 rises with the set (0.99 Easy - 1.27). Opponent liveries per
+set: easy/medium/hard/career1-4.res. Track order in race.bin 0x4d05d0 (dundas, kenyon, uptown, nfield, hastings,
+heaven, limbo, bemidji: Bemidji is track index 7); Quick Race's selector order from Dundas: +3 right = Bemidji.
+Path points (0x44 bytes, base [[+0x1054]+0x14], count [+0x1058]): +4/+8/+0xc position, +0x18 speed (m/s), +0x20
+segment length, +0x24 distance, +0x38 time.
+
+runtime/ai.c hooks the pacing (lift.py hooked). ON: for the call the target is raised by a lap ([+0x1028]) and the
+clock pointer is swapped for a copy minus the lead carried over the line; at each line crossing the time left to the
+lap's target is added to the carried lead (never below 0). So the divisor is the time left plus a lap (no spike) and
+the race keeps to the target lap times. The last lap is paced too: unpaced, Easy drove it at Hard's pace.
+Measured (1.0, silent, 8 laps of Bemidji; laps 2-7 against the targets): Hard original -0.2..+0.7 s, cap < 0.9 in
+~10 % of samples in the last 10 s of a lap and 0.5 % elsewhere; ON -1.4..+0.5 s, cap < 0.9 in <= 0.3 % everywhere.
+Easy original +0.3..+2.2 s, ON -1.4..-0.3 s; on Easy the cap is ~0.92 all lap in both (that is how Easy is slow),
+no spike at Bemidji's line. Without the carry-over ON was 2.5-3.6 s a lap faster on Easy. Dundas has a real corner
+just before the line (the path's speed 60 -> 41 m/s); Bemidji does not. VIPER_AI_DEBUG=1 logs each call (and dumps
+the driver records, 1.0), VIPER_AI_PATH=1 with it dumps the path's points.

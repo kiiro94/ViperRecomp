@@ -257,6 +257,12 @@ It also adds a *Game* tab to Options (on the upper row, next to Hacks), saved in
   spoiler; with OFF none has. Career races and testing are unaffected: a car there has the spoiler only as the game
   decides (once the upgrade is bought). Applies to all three versions; the community 1.1's own patch that put the
   spoiler on every car is undone.
+- *New AI behaviour*: ON (default) / OFF (as in the original). The original AI lifts off before the finish line at
+  the end of each lap, most visibly on fast finishes such as Bemidji: it races to a target lap time set by AI Skill,
+  and any lead over its schedule is cut back in the time left in the lap, so a small lead throttles it down hard in
+  the last seconds. With ON the lead is shed evenly over a longer stretch and what is left at the line carries into
+  the next lap, so the AI drives through the line but still keeps to its difficulty's lap times. Every race, career
+  included, in all three versions.
 
 ## Options (environment variables)
 
@@ -316,7 +322,8 @@ These run on Linux.
 | `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, renderers, audio, input, SDL front end |
 | `runtime/gpu.c`, `runtime/shaders/` | Vulkan renderer (SDL3 GPU API) and its shaders |
 | `runtime/gfxopts.c` | the settings the recompilation adds to Options > Graphics, and `recomp.cfg` |
-| `runtime/gameopts.c` | the Options > Game tab and its settings (spoilers in Quick Race) |
+| `runtime/ai.c` | New AI behaviour: the AI's pacing without the lift before the finish line |
+| `runtime/gameopts.c` | the Options > Game tab and its settings (spoilers in Quick Race, new AI behaviour) |
 | `runtime/camera.c` | frame-rate handling: per-frame physics, camera, input and sound timing at SYNC/MAX |
 | `runtime/plat.c` | the only Linux/Windows-specific code: guest memory reservation, fibers/ucontext, paths, timing |
 | `tests/` | differential tests |
