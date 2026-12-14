@@ -64,6 +64,10 @@ static u32 g_pvar, g_plist, g_plabel;
 /* FPS counter during races (sdl.c): OFF / ON, default ON; saved only once chosen in the menu */
 static int fpsc = 1, fpsc_saved = -1;
 static u32 g_cvar, g_clabel;
+/* Brighter Cars (carlight.c): checkbox under Bilinear Filtering, next to Shading; ON by default, saved once chosen */
+static int bright_saved = -1;
+static u32 g_bvar, g_blabel;
+int carlight_get(void); void carlight_set(int);
 /* the values recomp.cfg holds: the VIPER_RENDERER / VIPER_FULLSCREEN / VIPER_FPS overrides change only the live ones */
 static int renderer_saved = 1, fullscreen_saved, fps_saved = -1;   /* fps_saved -1: not chosen, not saved */
 static const char *const fps_names[3] = {"62", "vsync", "uncapped"};
@@ -84,6 +88,7 @@ static void cfg_load(void) {
         if (sscanf(line, "fullscreen %15s", w) == 1) fullscreen = !strcmp(w, "on");
         if (sscanf(line, "framerate %15s", w) == 1) for (int i = 0; i < 3; i++) if (!strcmp(w, fps_names[i])) fps_mode = fps_saved = i;
         if (sscanf(line, "fps_counter %15s", w) == 1) fpsc = fpsc_saved = !strcmp(w, "on");
+        if (sscanf(line, "bright_cars %15s", w) == 1) { bright_saved = !strcmp(w, "on"); carlight_set(bright_saved); }
         if (sscanf(line, "custom %15s", w) == 1) custom_chosen = parse_size(w, &custom_w, &custom_h);
         { extern int gameopts_cfg_line(const char *); gameopts_cfg_line(line); }
     }
@@ -98,6 +103,7 @@ static void cfg_save(void) {
     fprintf(f, "fullscreen %s\n", fullscreen_saved ? "on" : "off");
     if (fps_saved >= 0) fprintf(f, "framerate %s\n", fps_names[fps_saved]);   /* only once chosen in the menu */
     if (fpsc_saved >= 0) fprintf(f, "fps_counter %s\n", fpsc_saved ? "on" : "off");
+    if (bright_saved >= 0) fprintf(f, "bright_cars %s\n", bright_saved ? "on" : "off");
     if (custom_chosen) fprintf(f, "custom %dx%d\n", custom_w, custom_h);
     { extern void gameopts_cfg_write(FILE *); gameopts_cfg_write(f); }
     fclose(f);
@@ -158,6 +164,10 @@ static void gfx_post(void) {
     memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     make_record(g_recs, 5, 0x12f, 0x16a, g_clabel, 0, style);
+    memcpy(G + g_recs + 56, G + V->rec_end, 56);
+    add_records(g_recs);
+    W32(g_bvar, carlight_get());                 /* Brighter Cars: checkbox (label included) like the game's, */
+    make_record(g_recs, 0xb, 0x3c, 0x136, g_blabel, g_bvar, 7);   /* under Bilinear Filtering, beside Mipmap */
     memcpy(G + g_recs + 56, G + V->rec_end, 56);
     add_records(g_recs);
     /* Screen Resolution: "Custom" radio under 1024 x 768 (radio 0x0c: text, value, &video_mode, style 8, as the game's)
@@ -297,6 +307,8 @@ void gfxopts_poll(void) {
     }
     u32 cv = R32(g_cvar);
     if (cv < 2 && (int)cv != fpsc) { fpsc = fpsc_saved = cv; cfg_save(); }
+    int bv = R8(g_bvar) != 0;
+    if (bv != carlight_get()) { carlight_set(bv); bright_saved = bv; cfg_save(); }
     u32 fv = R32(g_fvar);
     if (fv < 2 && (int)fv != fullscreen) gfx_set_fullscreen(fv);
     u32 r = R32(g_rvar);
@@ -351,6 +363,8 @@ void gfxopts_init(void) {
     g_plabel = gh_alloc(16, 1); strcpy((char *)G + g_plabel, "Frame rate");
     g_cvar = gh_alloc(4, 1); W32(g_cvar, fpsc);
     g_clabel = gh_alloc(16, 1); strcpy((char *)G + g_clabel, "FPS counter");
+    g_bvar = gh_alloc(4, 1); W32(g_bvar, carlight_get());
+    g_blabel = gh_alloc(16, 1); strcpy((char *)G + g_blabel, "Brighter Cars");
     g_recs = gh_alloc(2 * 56, 1);
     { extern void camera_init(void); camera_init(); }
     { extern void input_init(void); input_init(); }
@@ -359,6 +373,7 @@ void gfxopts_init(void) {
     { extern void lod_init(void); lod_init(); }
     { extern void gameopts_init(void); gameopts_init(); }
     { extern void ai_init(void); ai_init(); }
+    { extern void carlight_init(void); carlight_init(); }
     rt_hook(V->gfx_build, gfx_pre, gfx_post);
     rt_hook(V->mode_avail, avail_pre, avail_post);
     rt_hook(V->set_mode, setmode_pre, NULL);

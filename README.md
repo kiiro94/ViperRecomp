@@ -246,6 +246,10 @@ the original game does not read (the Screen Resolution choice itself stays in th
   rate; the original ran fixed 16 ms steps, which `VIPER_VARSTEP=0` restores (the cars then move 62.5 times a
   second at any frame rate).
 - *FPS counter*: ON (default) / OFF: a small counter at the top right during races shows the frames per second.
+- *Brighter Cars* (under Bilinear Filtering): ON (default) / OFF (as in the original). With *Shading* on, the game
+  lights the cars by the angle to the sun: a panel facing the sun is full bright, one side-on to it half, one facing
+  away black, so most of a car is drawn at half brightness or less. With ON the darkest panels stay at 35 % and
+  side-on ones at about 68 %; the side facing the sun is unchanged. Only affects Shading ON.
 - *Fullscreen*: OFF (default) / ON, or press Alt+Enter at any time. Borderless: the window covers the whole monitor at
   the desktop's own resolution, so switching is instant. In fullscreen the game always renders at the monitor's
   resolution (e.g. 3440x1440 on an ultrawide, widescreen included) with the GPU renderer; Screen Resolution and the
@@ -325,6 +329,7 @@ These run on Linux.
 | `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, renderers, audio, input, SDL front end |
 | `runtime/gpu.c`, `runtime/shaders/` | Vulkan renderer (SDL3 GPU API) and its shaders |
 | `runtime/gfxopts.c` | the settings the recompilation adds to Options > Graphics, and `recomp.cfg` |
+| `runtime/carlight.c` | Brighter Cars: the cars' lighting ramp with a floor |
 | `runtime/ai.c` | New AI behaviour: the AI's pacing without the lift before the finish line |
 | `runtime/gameopts.c` | the Options > Game tab and its settings (spoilers in Quick Race, new AI behaviour) |
 | `runtime/camera.c` | frame-rate handling: per-frame physics, camera, input and sound timing at SYNC/MAX |

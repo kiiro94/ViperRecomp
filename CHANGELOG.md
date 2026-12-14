@@ -5,6 +5,18 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+### Graphics
+- New *Brighter Cars* checkbox in Options > Graphics, under Bilinear Filtering (ON by default; OFF is the original).
+  With *Shading* on the game lights the cars by their angle to the sun and draws the side away from it black, so
+  the cars looked much darker than with Shading off. With ON the darkest panels stay at 35 % brightness and the side
+  facing the sun is unchanged. All three versions.
+
+### Fixed
+- Other cars' reflections no longer flicker in and out as they come closer (at the full Detail Level slider). The
+  game fades a car's reflection out over 20 units, the end of its detailed models in the original; since 0.1.1
+  those models reach 320 units, and past 20 units the fade wrapped around, so the reflection faded in and vanished
+  every 20 units. The fade now stretches with the models. All three versions.
+
 ## [0.2.0] - 2026-12-11
 
 ### Options

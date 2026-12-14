@@ -743,6 +743,13 @@ levels draws the pass but finds no reflective meshes (counted: same number of en
 Detail Level slider the cars' factor is 1/16 instead of 1/4: the detailed models, and the reflections, reach 320 units
 (on Dundas at the start all 8 cars keep their reflective mesh while they spread out; ~+1100 triangles per frame).
 Headless on Kenyon at 1280x800: ~2800 -> ~3800 triangles per frame, frame rate within noise.
+Reflection flicker (fixed 2026-12-11): the car draw 0x463fe0 turns on the reflective pass ([0x4d9fe0] via 0x44f7c0)
+when the level's flag (+8) is set, levels 0-2 only (the level 4 model has a reflective mesh but its flag is 0).
+0x44f7d0 then redraws the reflective meshes with opacity 1 - 0.05 (d - [0x509ed0]) (constant 0x4c8a60; 1.1 0x4c9a88,
+1.1c 0x4c9de0, one user each). 0x455a20 turns opacity x 255 into the vertex alpha byte through _ftol, so a negative
+value wraps (-1 -> 255). At the original factor levels 0-2 end at 20 units, where the opacity reaches 0. With the
+cars' factor 1/16 they reach 320 units and the alpha was a sawtooth: rising over 20 units as a car came closer, then
+dropping to 0. runtime/lod.c sets the constant to -0.05/16 at the full slider (-0.05 otherwise).
 
 ## Options > Game tab, spoilers in Quick Race (2026-12-11)
 
@@ -827,3 +834,20 @@ at Bemidji no threat at all in 7000 frames (single file), in all three versions.
 runtime/ai.c ON: growth x 0.35, held bias x 0.98 instead, |bias| <= 0.12, scaled down to 0 within 3 m of the edge
 it moves toward; the steering corrected by the difference. Same race ON: max 0.12, above 0.1 in 13 %.
 VIPER_AI_DODGE=1 logs the calls with a threat or a bias (=2 also every 256th call).
+
+## Brighter Cars: the cars' lighting ramp (2026-12-11)
+
+Shading (options.cfg `lighting`, checkbox at 0xfa,0x122 on the Graphics page; the game itself writes it back as
+"ye"/"n") is render flag 1 ([0x509b30], set/clear 0x4513a0/0x451610, read 0x451890), which calls 0x455a60 -> [0x50d0a8]
+and 0x455c80, which picks the vertex colour routines ([0x4db744]/[0x4db748]). Off: 0x455d90, every vertex 0xffffff.
+On (plain sun: 0x456230; variants with specular 0x4563e0/0x4569c0/0x456d00/0x457090, point lights 0x455330):
+colour = ramp[[0x50d0d4] + int(N . L')], L' the sun vector x 255 (0x454d00 -> 0x50d0dc..e4), [0x50d0d4] = 0x80.
+Ramp 0x50c890 (512 entries) built by 0x455bd0(scale): grey(min(i, 255) x scale), scale always 1.0 (callers
+0x454920, 0x455a90). So facing the sun 100 %, side-on 50 %, 120 degrees or more away 0 %. Same in 1.1 (builder
+0x455f10, ramp 0x50dbd8) and 1.1c (0x456c60, 0x5101d8).
+runtime/carlight.c hooks the builder (lift.py hooked) and with Brighter Cars on rewrites the ramp as
+grey((0.35 x 255 + 0.65 x min(i, 255)) x scale); also at once when the setting changes. Checkbox type 0xb at
+0x3c,0x136, style 7 (label in the record), saved as bright_cars on|off once chosen. Measured on the player's car
+from behind (1.0, at the start of a race): mean brightness 71 original, 94 Brighter Cars, 114 Shading off.
+Note: editing `lighting` in options.cfg did not turn Shading on in a test run; toggling the checkbox does.
+VIPER_CARLIGHT_DEBUG=1 logs each ramp build.

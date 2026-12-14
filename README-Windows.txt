@@ -58,6 +58,8 @@ Playing
 - Frame rate (Options > Graphics): 62 is the original; SYNC (the default) follows your monitor's refresh rate (vsync); MAX has
   no limit. The game runs at the same speed either way; at SYNC and MAX cars move smoothly at your monitor's rate.
 - FPS counter (Options > Graphics): ON shows the frames per second at the top right during races.
+- Brighter Cars (Options > Graphics, under Bilinear Filtering): with Shading on, the original draws most of a car at
+  half brightness or less. ON (the default) lifts the dark side; OFF is the original.
 - Fullscreen: Options > Graphics > Fullscreen, or Alt+Enter at any time. Borderless (the whole monitor at the
   desktop's resolution). In fullscreen the game always renders at your monitor's resolution; Screen Resolution and
   the Custom size only apply in a window.
