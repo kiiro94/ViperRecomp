@@ -5,6 +5,8 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-14
+
 ### Graphics
 - New *Brighter Cars* checkbox in Options > Graphics, under Bilinear Filtering (ON by default; OFF is the original).
   With *Shading* on the game lights the cars by their angle to the sun and draws the side away from it black, so
@@ -91,7 +93,8 @@ First version.
   camera view; tachometer in the corner of widescreen views.
 - Fixes for money and date formatting (career funds and prices).
 
-[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/kiiro94/ViperRecomp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.0.1...v0.1.0
