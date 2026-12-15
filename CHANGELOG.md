@@ -1,9 +1,13 @@
 # Changelog
 
-All notable changes to ViperRecomp. Versions follow `MAJOR.MINOR.PATCH`: before 1.0, a minor version adds features or
-noticeable changes and a patch version only fixes bugs.
+All notable changes to ViperRecomp. Versions follow `MAJOR.MINOR.PATCH`: a minor version adds features or noticeable
+changes and a patch version only fixes bugs. 1.0.0 is the first version on par with the original game.
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-15
+
+Every feature of the original game now works, multiplayer included.
 
 ### Multiplayer
 - Multiplayer over TCP/IP works, as in the original: host with *Create*, join from Local Games or with *Find* and the
@@ -103,7 +107,8 @@ First version.
   camera view; tachometer in the corner of widescreen views.
 - Fixes for money and date formatting (career funds and prices).
 
-[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/kiiro94/ViperRecomp/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.2.1...v1.0.0
 [0.2.1]: https://github.com/kiiro94/ViperRecomp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kiiro94/ViperRecomp/compare/v0.1.0...v0.1.1
