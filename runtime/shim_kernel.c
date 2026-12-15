@@ -609,27 +609,17 @@ STUB(CoInitialize, 1, 0)
 STUB(CoUninitialize, 0, 0)
 STUB(CoCreateInstance, 5, 0x80040154u)
 
-/* ---- network / telephony: report "no network" ---- */
-STUB(WSAStartup, 2, 10091)
-STUB(WSACleanup, 0, 0)
-STUB(WSAGetLastError, 0, 10093)
-STUB(socket, 3, 0xffffffff)
-STUB(closesocket, 1, 0xffffffff)
-STUB(bind, 3, 0xffffffff)
-STUB(setsockopt, 5, 0xffffffff)
-STUB(getsockopt, 5, 0xffffffff)
-STUB(ioctlsocket, 3, 0xffffffff)
-STUB(sendto, 6, 0xffffffff)
-STUB(recvfrom, 6, 0xffffffff)
-STUB(gethostname, 2, 0xffffffff)
-STUB(gethostbyname, 1, 0)
-STUB(inet_addr, 1, 0xffffffff)
-STUB(WSAAsyncGetHostByName, 5, 0)
-STUB(WSACancelAsyncRequest, 1, 0)
+/* ---- network: net.c; telephony (modem play): unavailable ---- */
 SHIM(ntohs, 1) { u32 v = A(0) & 0xffff; return ((v & 0xff) << 8) | (v >> 8); }
 SHIM(htons, 1) { u32 v = A(0) & 0xffff; return ((v & 0xff) << 8) | (v >> 8); }
-STUB(lineInitialize, 5, 0x80000001u)
-STUB(lineShutdown, 1, 0x80000001u)
+/* lineInitialize must succeed for the Multiplayer screen to open at all (1.0 0x49aea0), TCP/IP included: as on a
+ * PC with no modem, TAPI starts with no line devices */
+SHIM(lineInitialize, 5) {                       /* (lphLineApp, hInstance, callback, appname, lpdwNumDevs) */
+    if (A(0)) W32(A(0), 0x7a91);
+    if (A(4)) W32(A(4), 0);
+    return 0;
+}
+STUB(lineShutdown, 1, 0)
 STUB(lineNegotiateAPIVersion, 6, 0x80000001u)
 STUB(lineGetDevCaps, 5, 0x80000001u)
 STUB(lineOpen, 9, 0x80000001u)

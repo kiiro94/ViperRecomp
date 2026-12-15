@@ -20,7 +20,7 @@ esac
 # make does not track OPT: start over when it changed
 mkdir -p build/ai
 [ "$(cat build/ai/opt.stamp 2>/dev/null)" = "$OPT" ] || { rm -rf build/ai/*.o build/ai/v1*; echo "$OPT" > build/ai/opt.stamp; }
-"$ENGINE" run --rm $U -v "$PWD":/src:Z -w /src $IMG make -j"$JOBS" OPT="$OPT" ai-bin
+"$ENGINE" run --rm $U -v "$PWD":/src:Z -w /src $IMG make -j"$JOBS" OPT="$OPT" VIPER_VERSION="$(make -s print-version)" ai-bin
 
 AD=build/ai/AppDir
 rm -rf $AD; mkdir -p $AD/usr/bin $AD/usr/lib

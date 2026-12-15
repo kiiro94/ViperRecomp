@@ -38,6 +38,9 @@ The Linux version is built on Linux; the Windows version on Windows (MSYS2) or c
 - Both: [in-game settings](#in-game-settings), [options](#options-environment-variables), [debugging](#debugging),
   [testing](#testing), [layout](#layout)
 
+**What works**
+Everything, including multiplayer via TCP/IP.
+
 ## Linux: build
 
 ### Requirements
@@ -271,6 +274,26 @@ It also adds a *Game* tab to Options (on the upper row, next to Hacks), saved in
   short move that never takes the car near the edge of the road. Every race, career included, in all three
   versions.
 
+## Multiplayer
+
+Multiplayer over TCP/IP works as in the original, on a LAN (or any network where the players can reach each other's
+address). The game talks over UDP port 2001: allow it through the firewall on every machine (Windows asks the first
+time; on Fedora: `sudo firewall-cmd --add-port=2001/udp`, add `--permanent` to keep it). The game checks versions: 1.0
+only plays with 1.0 (from 1.1, a 1.0 game is listed as *Older Version* and joining it fails with *Version Mismatch*),
+while 1.1 and the community 1.1 can join each other. Every player also needs the same ViperRecomp version: a game
+from another version (or from the original Windows game) is not listed and cannot be found, and the top of the screen
+says which version the other player runs. Players can use different Frame rate settings: in multiplayer the game
+keeps the original 16 ms physics steps at SYNC and MAX too (one step per frame makes the players' games disagree:
+cars jump and slide on the other screens), so cars move 62.5 times a second there, as at 62.
+
+- Host: Multiplayer > LAN > TCP/IP > *Create*, name the server (a password is optional), then choose the track and
+  settings. Your address is shown at the top right (1.1 and community 1.1).
+- Join: Multiplayer > LAN > TCP/IP. Games on the same network appear under Local Games; otherwise *Find* and type
+  the host's address, close the dialog once it says *Request Succeeded*, select the game and *Connect*.
+- Then everyone picks a car and clicks *Race*; the host's *Close Entry* stops new players joining.
+
+IPX and modem play (the IPX button, the DIRECT and MODEM tabs) are not available.
+
 ## Options (environment variables)
 
 | Variable | Effect |
@@ -288,6 +311,9 @@ It also adds a *Game* tab to Options (on the upper row, next to Hacks), saved in
 | `VIPER_THREADS=n` | CPU renderer worker threads (default: cores - 1) |
 | `VIPER_PROF=1` | print the frame rate every 100 frames |
 | `VIPER_FFLOG=1` | print force-feedback forces and rumble levels |
+| `VIPER_NET_DEBUG=1` | print every multiplayer network call |
+| `VIPER_MP_DEBUG=1` | print the game mode, physics steps and every car's position on each tick |
+| `VIPER_NET_BIND=a.b.c.d` | multiplayer: use this local address instead of all of them (two games on one machine: `127.0.0.1` and `127.0.0.2`, then Find `127.0.0.1`) |
 
 On Linux, put them before the command: `VIPER_SCALE=1 build/viper "Viper Racing"`. On Windows, set them in a command
 prompt first (`set VIPER_SCALE=1`), then start `viper.exe` from the same prompt.
@@ -323,12 +349,14 @@ These run on Linux.
 | `tools/disasm.py` | disassembler: functions, jump tables, cross-references, into a SQLite database |
 | `tools/lift.py` | x86 to C translator (`VERSIONS`: what it hooks, per game version) |
 | `tools/gen.sh` | `make gen`: disassemble and translate each game folder into `build/<version>/` |
+| `tools/version.sh` | ViperRecomp's version (`make print-version`), from `CHANGELOG.md` |
 | `tools/appimage.sh`, `tools/appimage/` | `make appimage`: container build environment and AppImage packing |
 | `tools/exeicon.py` | extracts the game's icon from `race.bin` as a PNG |
 | `runtime/ver.c` | the supported versions and, for each, every game address the runtime uses |
 | `runtime/` | guest memory, PE loader, threads, Win32 / DirectX replacements, renderers, audio, input, SDL front end |
 | `runtime/gpu.c`, `runtime/shaders/` | Vulkan renderer (SDL3 GPU API) and its shaders |
 | `runtime/gfxopts.c` | the settings the recompilation adds to Options > Graphics, and `recomp.cfg` |
+| `runtime/net.c` | Multiplayer: the game's Winsock calls on the system's sockets, and the ViperRecomp version check |
 | `runtime/carlight.c` | Brighter Cars: the cars' lighting ramp with a floor |
 | `runtime/ai.c` | New AI behaviour: the AI's pacing without the lift before the finish line |
 | `runtime/gameopts.c` | the Options > Game tab and its settings (spoilers in Quick Race, new AI behaviour) |

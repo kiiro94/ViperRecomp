@@ -45,6 +45,28 @@ static void fps_counter(void) {
     SDL_SetRenderScale(ren, 1, 1);
     SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 }
+/* multiplayer: a datagram from another ViperRecomp version was dropped (net.c): say so at the top of the screen, in
+ * menus and races, two lines in the debug font on a dark band */
+static void net_notice_draw(void) {
+    extern const char *net_notice(void);
+    const char *t = net_notice(); if (!t) return;
+    char l1[160]; const char *l2 = strchr(t, '\n'); size_t n1 = l2 ? (size_t)(l2 - t) : strlen(t);
+    memcpy(l1, t, n1); l1[n1] = 0; if (l2) l2++;
+    size_t m = n1 > (l2 ? strlen(l2) : 0) ? n1 : strlen(l2);
+    float ch = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE, sc = pres_lh / 400.0f;
+    if (sc * ch * (m + 2) > pres_lw) sc = pres_lw / (ch * (m + 2));
+    SDL_SetRenderScale(ren, sc, sc);
+    float W = pres_lw / sc, y = 30;
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 200);
+    SDL_FRect r = {0, y - 4, W, ch * (l2 ? 3.5f : 2) + 8}; SDL_RenderFillRect(ren, &r);
+    SDL_SetRenderDrawColor(ren, 255, 230, 64, 255);
+    SDL_RenderDebugText(ren, (W - n1 * ch) / 2, y, l1);
+    if (l2) SDL_RenderDebugText(ren, (W - strlen(l2) * ch) / 2, y + ch * 1.5f, l2);
+    SDL_SetRenderScale(ren, 1, 1);
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+}
 static int shot_at; static char shot_file[512]; static u64 exit_after;
 static int wshot_at; static char wshot_file[512];   /* what the window renderer drew (SDL_RenderReadPixels) */
 
@@ -233,6 +255,36 @@ static void save_shot(void) {                    /* the game's frame (hi-res ima
  * the same script then does the same thing at any frame rate. */
 static int script_ms(void) { static int v = -1; if (v < 0) v = getenv("VIPER_SCRIPT_MS") != NULL; return v; }
 static u64 script_clock(void) { static u64 t0; if (!t0) t0 = SDL_GetTicks(); return script_ms() ? SDL_GetTicks() - t0 : frames; }
+static void do_action(const char *act, const char *arg) {
+    if (!strcmp(act, "click")) {
+        int x, y; sscanf(arg, "%d,%d", &x, &y); mouse_x = x; mouse_y = y; u32 lp = ((u32)y << 16) | (u16)x;
+        msg_post(0, 0x200, 0, lp); msg_post(0, 0x201, 1, lp); msg_post(0, 0x202, 0, lp);
+    } else if (!strcmp(act, "key")) {
+        u32 vk = strtoul(arg, 0, 0); msg_post(0, 0x100, vk, 1); msg_post(0, 0x101, vk, 0xC0000001u);
+        if (vk == 13) sdl_enter_count++;
+    } else if (!strcmp(act, "wclick")) {                    /* a left click at window coordinates, through SDL */
+        float x, y; sscanf(arg, "%f,%f", &x, &y); SDL_Event ev; memset(&ev, 0, sizeof ev);   /* {0} zeroes only the first member */
+        ev.type = SDL_EVENT_MOUSE_MOTION; ev.motion.windowID = SDL_GetWindowID(win); ev.motion.x = x; ev.motion.y = y; SDL_PushEvent(&ev);
+        memset(&ev, 0, sizeof ev); ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev.button.windowID = SDL_GetWindowID(win);
+        ev.button.button = SDL_BUTTON_LEFT; ev.button.down = true; ev.button.x = x; ev.button.y = y; SDL_PushEvent(&ev);
+        ev.type = SDL_EVENT_MOUSE_BUTTON_UP; ev.button.down = false; SDL_PushEvent(&ev);
+    } else if (!strcmp(act, "wkey")) {                      /* an SDL key press: wkey:SCANCODE[,alt] (40 = Return) */
+        int sc = atoi(arg); SDL_Event ev; memset(&ev, 0, sizeof ev);
+        ev.type = SDL_EVENT_KEY_DOWN; ev.key.windowID = SDL_GetWindowID(win); ev.key.scancode = (SDL_Scancode)sc;
+        ev.key.down = true; ev.key.mod = strstr(arg, "alt") ? SDL_KMOD_LALT : 0; SDL_PushEvent(&ev);
+        ev.type = SDL_EVENT_KEY_UP; ev.key.down = false; SDL_PushEvent(&ev);
+    } else if (!strcmp(act, "type")) {                      /* text, as WM_CHAR messages */
+        for (const char *c = arg; *c; c++) msg_post(0, 0x102, (u8)*c, 1);
+    } else if (!strcmp(act, "dik")) {                       /* hold a DirectInput key: dik:0xC8=1 / =0 */
+        unsigned k, v; sscanf(arg, "%x=%u", &k, &v); if (k < 256) di_keys[k] = v ? 0x80 : 0;
+    } else if (!strcmp(act, "pad") || !strcmp(act, "padb")) {      /* virtual gamepad: pad:AXIS=float (SDL axis idx), padb:BUTTON=0/1 */
+        extern void vpad_set(int, int, float); int k; float v; sscanf(arg, "%d=%f", &k, &v); vpad_set(k, act[3] == 'b', v);
+    } else if (!strcmp(act, "wshot")) {
+        snprintf(wshot_file, sizeof wshot_file, "%s", arg); wshot_at = frames + 1;
+    } else if (!strcmp(act, "shot")) {
+        snprintf(shot_file, sizeof shot_file, "%s", arg); shot_at = frames + 1;
+    }
+}
 static void run_script(void) {
     static char *scr; static int init; static unsigned char fired[512];
     if (!init) { init = 1; const char *e = getenv("VIPER_SCRIPT"); if (e) scr = strdup(e); }
@@ -245,41 +297,29 @@ static void run_script(void) {
         if (script_ms() ? (fr > now || (idx < 512 && fired[idx])) : fr != frames) continue;
         if (idx < 512) fired[idx] = 1;
         fprintf(stderr, "[script] frame %llu: %s %s\n", fr, act, arg);
-        if (!strcmp(act, "click")) {
-            int x, y; sscanf(arg, "%d,%d", &x, &y); mouse_x = x; mouse_y = y; u32 lp = ((u32)y << 16) | (u16)x;
-            msg_post(0, 0x200, 0, lp); msg_post(0, 0x201, 1, lp); msg_post(0, 0x202, 0, lp);
-        } else if (!strcmp(act, "key")) {
-            u32 vk = strtoul(arg, 0, 0); msg_post(0, 0x100, vk, 1); msg_post(0, 0x101, vk, 0xC0000001u);
-            if (vk == 13) sdl_enter_count++;
-        } else if (!strcmp(act, "wclick")) {                    /* a left click at window coordinates, through SDL */
-            float x, y; sscanf(arg, "%f,%f", &x, &y); SDL_Event ev; memset(&ev, 0, sizeof ev);   /* {0} zeroes only the first member */
-            ev.type = SDL_EVENT_MOUSE_MOTION; ev.motion.windowID = SDL_GetWindowID(win); ev.motion.x = x; ev.motion.y = y; SDL_PushEvent(&ev);
-            memset(&ev, 0, sizeof ev); ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN; ev.button.windowID = SDL_GetWindowID(win);
-            ev.button.button = SDL_BUTTON_LEFT; ev.button.down = true; ev.button.x = x; ev.button.y = y; SDL_PushEvent(&ev);
-            ev.type = SDL_EVENT_MOUSE_BUTTON_UP; ev.button.down = false; SDL_PushEvent(&ev);
-        } else if (!strcmp(act, "wkey")) {                      /* an SDL key press: wkey:SCANCODE[,alt] (40 = Return) */
-            int sc = atoi(arg); SDL_Event ev; memset(&ev, 0, sizeof ev);
-            ev.type = SDL_EVENT_KEY_DOWN; ev.key.windowID = SDL_GetWindowID(win); ev.key.scancode = (SDL_Scancode)sc;
-            ev.key.down = true; ev.key.mod = strstr(arg, "alt") ? SDL_KMOD_LALT : 0; SDL_PushEvent(&ev);
-            ev.type = SDL_EVENT_KEY_UP; ev.key.down = false; SDL_PushEvent(&ev);
-        } else if (!strcmp(act, "type")) {                      /* text, as WM_CHAR messages */
-            for (const char *c = arg; *c; c++) msg_post(0, 0x102, (u8)*c, 1);
-        } else if (!strcmp(act, "dik")) {                       /* hold a DirectInput key: dik:0xC8=1 / =0 */
-            unsigned k, v; sscanf(arg, "%x=%u", &k, &v); if (k < 256) di_keys[k] = v ? 0x80 : 0;
-        } else if (!strcmp(act, "pad") || !strcmp(act, "padb")) {      /* virtual gamepad: pad:AXIS=float (SDL axis idx), padb:BUTTON=0/1 */
-            extern void vpad_set(int, int, float); int k; float v; sscanf(arg, "%d=%f", &k, &v); vpad_set(k, act[3] == 'b', v);
-        } else if (!strcmp(act, "wshot")) {
-            snprintf(wshot_file, sizeof wshot_file, "%s", arg); wshot_at = frames + 1;
-        } else if (!strcmp(act, "shot")) {
-            snprintf(shot_file, sizeof shot_file, "%s", arg); shot_at = frames + 1;
-        }
+        do_action(act, arg);
     }
     free(dup);
+}
+/* VIPER_CMD_FILE=path: actions typed while the game runs, one "action:argument" per line (as in VIPER_SCRIPT,
+ * without the time), run once and then removed: `echo click:560,260 > path`. Checked twice a second. */
+static void run_cmd_file(void) {
+    static const char *path; static int init; static u64 last;
+    if (!init) { init = 1; path = getenv("VIPER_CMD_FILE"); }
+    if (!path || SDL_GetTicks() - last < 500) return;
+    last = SDL_GetTicks();
+    FILE *f = fopen(path, "r"); if (!f) return;
+    char line[300];
+    while (fgets(line, sizeof line, f)) {
+        char act[16], arg[256];
+        if (sscanf(line, "%15[^:]:%255s", act, arg) == 2) { fprintf(stderr, "[cmd] %s %s\n", act, arg); do_action(act, arg); }
+    }
+    fclose(f); remove(path);
 }
 
 void present_hook(struct surf *f) {
     extern void gfxopts_poll(void); gfxopts_poll();
-    run_script(); last_front = f;
+    run_script(); run_cmd_file(); last_front = f;
     ensure_window();
     if (!tex || tex_w != f->w || tex_h != f->h || tex_bpp != f->bpp) {
         if (tex) SDL_DestroyTexture(tex);
@@ -330,6 +370,7 @@ void present_hook(struct surf *f) {
     SDL_RenderTexture(ren, hires_frame ? htex : tex, NULL, NULL);
     frames++;
     fps_counter();
+    net_notice_draw();
     { extern double prof_raster; static double last; static struct timespec t0; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
       if (getenv("VIPER_PROF") && frames % 100 == 0) { double el = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) * 1e-9;
         extern double prof_wait, prof_present; static double lw, lp;

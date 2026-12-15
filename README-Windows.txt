@@ -68,6 +68,12 @@ Playing
 - New AI behaviour (Options > Game): ON (the default) stops the AI cars lifting off before the finish line at the end
   of each lap, while they keep the lap times of their AI Skill, and no longer swerve into the wall or the grass when
   you pull alongside them. OFF is the original.
+- Multiplayer (TCP/IP on a LAN) works as in the original: Multiplayer > LAN > TCP/IP. The host clicks Create; the
+  others see the game under Local Games, or click Find and type the host's address (close the dialog once it says
+  Request Succeeded), then select the game and Connect. Allow viper.exe through the Windows firewall when asked
+  (UDP port 2001). 1.0 only plays with 1.0; 1.1 and the community 1.1 can join each other. Everyone also needs the same
+  ViperRecomp version (the top of the screen says so when another version answers). Frame rate settings
+  may differ: multiplayer races always use the original 16 ms physics steps. IPX and modem play are not available.
 - Gamepads (Xbox, PlayStation and most others): plug in before starting, then Options > Controls > joystick icon.
   Throttle and brake can be bound to the two triggers (click the field, press the trigger); they work independently,
   so you can brake and accelerate at the same time. The right stick can only be bound in the 1.1 community build

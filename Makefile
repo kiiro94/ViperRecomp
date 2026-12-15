@@ -12,11 +12,14 @@ else
 PY      ?= .venv/bin/python -I
 endif
 OPT     ?= -O0
-GAMES   ?= "Viper Racing" "viper_racing_1.1" "viper_racing_1.1_community_1.2.5"
+GAMES   ?= "Viper Racing" "viper_racing_1.0" "viper_racing_1.1" "viper_racing_1.1_community_1.2.5"
 B       := build
 CFLAGS  := $(OPT) -w -I$(B) -g
 RTOPT   ?= -O2
-RT      := plat.c rt.c ver.c shim.c gfxopts.c camera.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c mirror.c paintkit.c lod.c gameopts.c ai.c carlight.c com.c sdl.c threads.c main.c
+RT      := plat.c rt.c ver.c shim.c gfxopts.c camera.c gpu.c shim_kernel.c shim_user.c shim_dx.c shim_d3d.c raster.c audio.c input.c mirror.c paintkit.c lod.c gameopts.c ai.c carlight.c net.c com.c sdl.c threads.c main.c
+
+# ViperRecomp's version, checked between multiplayer players (net.c): tools/version.sh
+VIPER_VERSION ?= $(shell sh tools/version.sh)
 
 # the translations generated so far (build/v10, build/v11), each built in (-DHAVE_v10 ...)
 VDIRS   := $(patsubst %/gen_tab.c,%,$(wildcard $(B)/v*/gen_tab.c))
@@ -48,6 +51,13 @@ FORCE:
 $(B)/ver.o $(B)/dbg/ver.o $(B)/win/ver.o $(B)/ai/ver.o: $(B)/vers.stamp
 $(B)/ver.o $(B)/dbg/ver.o $(B)/ai/ver.o: CFLAGS += $(VERDEF)
 $(B)/win/ver.o: WCFLAGS += $(VERDEF)
+$(B)/version.stamp: FORCE
+	@mkdir -p $(B); [ "$$(cat $@ 2>/dev/null)" = '$(VIPER_VERSION)' ] || echo '$(VIPER_VERSION)' > $@
+$(B)/net.o $(B)/dbg/net.o $(B)/win/net.o $(B)/ai/net.o: $(B)/version.stamp
+$(B)/net.o $(B)/dbg/net.o $(B)/ai/net.o: CFLAGS += -DVIPER_VERSION='"$(VIPER_VERSION)"'
+$(B)/win/net.o: WCFLAGS += -DVIPER_VERSION='"$(VIPER_VERSION)"'
+print-version:
+	@echo '$(VIPER_VERSION)'
 # GPU backend shaders: GLSL -> SPIR-V, embedded as C arrays (glslangValidator: Fedora glslang, Debian glslang-tools)
 SHADERS := runtime/shaders/d3d.vert $(addprefix runtime/shaders/,d3d.frag copy.frag hload.frag down.frag comp.frag)
 $(B)/gpu_shaders.h: $(SHADERS)
@@ -62,7 +72,7 @@ gen:
 	@mkdir -p $(B); rm -f $(B)/gen_*.c $(B)/gen_*.o $(B)/gen.h
 	cp runtime/rt.h runtime/shim.h $(B)/
 	sh tools/gen.sh "$(PY)" $(B) $(GAMES)
-.PHONY: all gen FORCE
+.PHONY: all gen FORCE print-version
 
 # debug build with a ring buffer of the last executed guest instructions dumped on fatal errors
 $(B)/dbg/%.o: $(B)/%.c $(B)/rt.h $(B)/shim.h
@@ -111,7 +121,7 @@ $(WB)/%.o: runtime/%.c runtime/rt.h runtime/shim.h runtime/com.h runtime/plat.h
 	@mkdir -p $(WB); $(WCC) $(WCFLAGS) $(RTOPT) -I runtime -c $< -o $@
 $(WB)/raster.o: RTOPT += $(RASTOPT)
 $(WB)/viper.exe: $(WOBJS)
-	$(WCC) -o $@ $^ -mwindows -static-libgcc -Wl,--stack,16777216 -lSDL3 -Wl,-Bstatic -lpthread -Wl,-Bdynamic
+	$(WCC) -o $@ $^ -mwindows -static-libgcc -Wl,--stack,16777216 -lSDL3 -lws2_32 -Wl,-Bstatic -lpthread -Wl,-Bdynamic
 windows: $(WB)/viper.exe
 	rm -rf $(WDIST) $(WDIST).zip; mkdir -p $(WDIST)
 	cp $(WB)/viper.exe $(WSYS)/bin/SDL3.dll $(WDIST)/

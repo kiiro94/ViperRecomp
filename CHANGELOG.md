@@ -5,6 +5,16 @@ noticeable changes and a patch version only fixes bugs.
 
 ## [Unreleased]
 
+### Multiplayer
+- Multiplayer over TCP/IP works, as in the original: host with *Create*, join from Local Games or with *Find* and the
+  host's address. The Multiplayer button did nothing before: the game needs the Windows telephony service (for modem
+  play) to start even for TCP/IP, and the network calls were stubs. The game's UDP sockets (port 2001) now run on the
+  system's, on Linux and Windows, in all three versions. IPX and modem play remain unavailable.
+- All players need the same ViperRecomp version: another version's game is not listed or found, and the top of the
+  screen names the version the other player runs.
+- Players with different Frame rate settings stay in step: multiplayer races use the original 16 ms physics steps at
+  SYNC and MAX too. With one step per frame the games disagreed (cars bounced, slid and jumped on the other screens).
+
 ## [0.2.1] - 2026-12-14
 
 ### Graphics

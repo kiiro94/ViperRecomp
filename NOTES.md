@@ -107,6 +107,8 @@
   wndproc (window procs now looked up by class name). ShowWindow(main) sends WM_ACTIVATEAPP/NCACTIVATE/ACTIVATE/SETFOCUS.
 - Automation env vars: `SDL_VIDEO_DRIVER=offscreen` (no window), `VIPER_SHOT=N:file.png`, `VIPER_EXIT_AFTER=N`,
   `VIPER_SCRIPT="frame:click:x,y;frame:key:VK;frame:dik:C8=1;frame:shot:file.png"`, `VIPER_SCALE=k`.
+  `VIPER_CMD_FILE=path`: actions while the game runs, one `action:argument` per line, read twice a second and the
+  file removed (`echo click:560,260 > path`; `wshot:file.png` saves what the window shows, overlays included).
 - Build: `make -j16 OPT=-O1` (11 s from clean; flags are not tracked -> `rm build/*.o` when changing OPT). `make dbg` for the ring-buffer build.
 - STATE: main menu and Quick Race screen render correctly and respond to mouse (shots/f300.png, shots/qr2.png). The 3D car preview is empty
   (D3D draws are no-ops). Main menu "Quick Race" button = (560,160) logical.
@@ -851,3 +853,39 @@ grey((0.35 x 255 + 0.65 x min(i, 255)) x scale); also at once when the setting c
 from behind (1.0, at the start of a race): mean brightness 71 original, 94 Brighter Cars, 114 Shading off.
 Note: editing `lighting` in options.cfg did not turn Shading on in a test run; toggling the checkbox does.
 VIPER_CARLIGHT_DEBUG=1 logs each ramp build.
+
+## Multiplayer (2026-12-14)
+
+Main menu code 1 -> 0x40a570 -> 0x40a230 loop; 0x49aea0 makes 8 events and calls TAPI lineInitialize, and returns
+false (no Multiplayer screen at all) unless it succeeds: lineInitialize now succeeds with 0 line devices (as on a
+PC without a modem). Winsock: runtime/net.c replaces the "no network" stubs (WSAStartup returned 10091). The game
+(1.0 0x4a7320) makes socket(AF_INET, SOCK_DGRAM), binds INADDR_ANY:2001, SO_BROADCAST (0xffff/0x20), FIONBIO
+(0x8004667e), and polls recvfrom (0x2733 = WSAEWOULDBLOCK) from the UI and race loops: nothing blocks. IPX
+(0x4a78b0: socket(6, 2, 1000), getsockopt 0x3e8/0x4007) fails with WSAEAFNOSUPPORT. gethostname + gethostbyname give
+the address shown at the top right in 1.1/1.1c (this machine's name resolves to its LAN address, not 127.x). A host
+announces with 68-byte broadcasts to 255.255.255.255:2001 and sends to its own address (it is also a player). Find
+(inet_addr, else WSAAsyncGetHostByName -> window message) sends 8 bytes to the host, which answers with its 68-byte
+description; the dialog then says Request Succeeded and stays until closed, the game is listed under Local Games,
+Connect joins. Then each player picks a car and clicks Race (host: Close Entry first). Tested with two copies on one
+machine (VIPER_NET_BIND 127.0.0.1 / 127.0.0.2, VIPER_SCRIPT_MS timelines): lobby, car choice, a race on Silverdale
+with both cars on both screens and the race clocks within 0.1 s; no disconnects. The DIRECT tab (serial) shows no
+devices; MODEM stays unavailable (the other TAPI calls fail). Windows build links ws2_32.
+Versions: a 1.0 host is listed as Older Version by 1.1 and 1.1c, and joining ends in Lost Connection / Version
+Mismatch (the game's own check). A 1.1 host and a 1.1c player reach the lobby together (race not tried).
+ViperRecomp version check (net.c): sendto appends a trailer (version text, its length byte, "VRN1"); recvfrom strips
+it and drops a datagram without it or with another version, shows a two-line notice at the top of the screen for
+10 s (sdl.c net_notice_draw, over menus and races) and answers the sender once a second with a trailer-only datagram
+(never answered, so the other side shows the notice too). The game version value (1.0: 38 at 0x4cb2a4, sent as one
+byte, and in the 0x1001 connect request) was not used for this: one byte, and it also feeds the packet codec table at
+0x4e5410. The version comes from tools/version.sh (newest release in CHANGELOG.md, "-dev.<commit>" while Unreleased
+has entries), make passes it to net.c only (build/version.stamp), tools/appimage.sh passes it into the container.
+Tested: same version joins and races; 0.2.0 vs 0.2.1-dev: the host is not listed, Find says Host Did Not Respond,
+both screens show the notice.
+Frame rate: a multiplayer race is game mode 1 like a normal race, so SYNC/MAX ran variable steps there, and the
+games disagreed: host at 62, client at MAX, the host saw the client's car crawl (0.2 m/s) while it drove 4.4 m/s on
+its own screen, cars jumped by metres (user report: all cars bounce and slide). With fixed 16 ms steps
+(VIPER_VARSTEP=0) both screens agree on every car's speed at 62/MAX and MAX/MAX. Now camera_varstep() is off while
+the game has a socket open (net_active(): the Multiplayer screen opens it, Back closes it). Measured (VIPER_MP_DEBUG
+positions, 50 ms resampling): 62/MAX and MAX/62 cars at the same speed on both screens, acceleration spikes as at
+62/62 (the original's corrections: about 7 a second at 62/62, 15-20 cm). Single-player at MAX still one step per
+frame. VIPER_CMD_FILE (sdl.c) took clicks for a live host while a player joined from another PC.

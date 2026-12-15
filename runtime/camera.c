@@ -13,7 +13,7 @@
  * Fixed steps (default at SYNC/MAX): the camera controller runs only on ticks where at least one physics step ran,
  * in step with the cars as in the original; on the other ticks the snapshot gets the camera of the last step.
  *
- * Variable steps (the default at SYNC/MAX, normal racing only; VIPER_VARSTEP=0 turns them off): one physics step per frame, as long
+ * Variable steps (the default at SYNC/MAX, normal racing only, not in multiplayer; VIPER_VARSTEP=0 turns them off): one physics step per frame, as long
  * as the frame's real time (split into steps of at most 16 ms). The physics' step constants (0.016, 62.5, 0.008,
  * 31.25, in the physics functions only) are set to that length for the steps and put back afterwards. The step
  * counter still advances in 16 ms steps, counted from the time the physics ran (not 0x422740's count, which drops
@@ -82,7 +82,8 @@ static void restore_dt(void) {
 }
 int camera_varstep(void) {
     if (varstep_env < 0) { const char *e = getenv("VIPER_VARSTEP"); varstep_env = !(e && *e == '0'); }   /* on unless VIPER_VARSTEP=0 */
-    return varstep_env && gfx_fps_mode();
+    extern int net_active(void);
+    return varstep_env && gfx_fps_mode() && !net_active();   /* multiplayer: fixed steps (net.c) */
 }
 
 static void steps_pre(void) {
@@ -92,7 +93,15 @@ static void steps_pre(void) {
     if (t - vt >= TICK_NS) { vt += TICK_NS; return; }   /* a virtual tick: let it run */
     rt_hook_skip = 1; eax = 0; W8(V->step_flag, 0);         /* no step this tick */
 }
+static void mp_debug(void) {                       /* VIPER_MP_DEBUG=1: mode, steps and every car's position per tick */
+    static int on = -1; if (on < 0) on = getenv("VIPER_MP_DEBUG") != NULL;
+    if (!on) return;
+    fprintf(stderr, "[mp] t %.2f mode %u steps %u ctr %u idx %u", SDL_GetTicksNS() / 1e6, R32(V->game_mode), eax, R32(COUNTER), R32(CAR_INDEX));
+    for (int i = 0; i < 8; i++) { u32 c = R32(CAR_LIST + 4 * i); if (!c) break; float *f = (float *)(G + c + 0x38 + 36); fprintf(stderr, " | %.3f %.3f %.3f", f[0], f[1], f[2]); }
+    fputc('\n', stderr);
+}
 static void steps_post(void) {
+    mp_debug();
     steps = (int)eax;
     vs_on = 0;
     if (!camera_varstep() || !realtime()) { vs_last = 0; return; }
